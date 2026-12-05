@@ -28,15 +28,30 @@ function pSheet_(name){
 function pRows_(name){
  if(!P_CACHE_[name]){
   const sheet=pSheet_(name),values=pReadApi_('/values/'+encodeURIComponent("'"+name+"'!A:B")+'?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE').values||[];
-  if(JSON.stringify(values[0])!==JSON.stringify(['ID','JSON']))throw Error('Colonnes du portail modifiées : '+name);
-  const physical=values.slice(1),seen=new Set();
-  const records=physical.filter(r=>r[0]).map(r=>{const o=JSON.parse(r[1]);if(o.id!==String(r[0])||seen.has(o.id))throw Error('Enregistrement incohérent ou identifiant dupliqué.');seen.add(o.id);return o;});
-  P_LAYOUT_[name]={sheetId:sheet.sheetId,maxRows:sheet.gridProperties.rowCount,ids:physical.map(r=>r[0]||''),next:values.length};
-  P_CACHE_[name]=records;
+  pAcceptRows_(name,sheet,values);
  }
  return JSON.parse(JSON.stringify(P_CACHE_[name]));
 }
+function pAcceptRows_(name,sheet,values){
+ if(JSON.stringify(values[0])!==JSON.stringify(['ID','JSON']))throw Error('Colonnes du portail modifiées : '+name);
+ const physical=values.slice(1),seen=new Set();
+ const records=physical.filter(r=>r[0]).map(r=>{const o=JSON.parse(r[1]);if(o.id!==String(r[0])||seen.has(o.id))throw Error('Enregistrement incohérent ou identifiant dupliqué.');seen.add(o.id);return o;});
+ P_LAYOUT_[name]={sheetId:sheet.sheetId,maxRows:sheet.gridProperties.rowCount,ids:physical.map(r=>r[0]||''),next:values.length};
+ P_CACHE_[name]=records;
+}
+// Préchargement limité à cette exécution : aucun cache partagé entre utilisateurs.
+function pPrimeTables_(names){
+ if(!Array.isArray(names)||names.some(name=>!P_TABLES_.includes(name)))throw Error('Table inconnue.');
+ const pending=[...new Set(names)].filter(name=>!P_CACHE_[name]);
+ if(!pending.length)return;
+ const sheets=pending.map(pSheet_);
+ const query=pending.map(name=>'ranges='+encodeURIComponent("'"+name+"'!A:B")).join('&');
+ const result=pReadApi_('/values:batchGet?'+query+'&majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE');
+ if(!Array.isArray(result.valueRanges)||result.valueRanges.length!==pending.length)throw Error('Lecture groupée incomplète. Réessayez.');
+ pending.forEach((name,index)=>pAcceptRows_(name,sheets[index],result.valueRanges[index].values||[]));
+}
 function pGet_(name,id){return pRows_(name).find(r=>r.id===id)||null;}
+function pGetFresh_(name,id){delete P_CACHE_[name];delete P_LAYOUT_[name];return pGet_(name,id);}
 function pWithLock_(fn){const lock=LockService.getScriptLock();if(!lock.tryLock(15000))throw Error('Une opération est en cours. Réessayez dans quelques secondes.');try{P_CACHE_={};P_LAYOUT_={};P_METADATA_=null;return fn();}finally{lock.releaseLock();}}
 function pCommit_(changes,actor,action){
  if(!Array.isArray(changes)||!changes.length)return;
@@ -965,6 +980,7 @@ function pCheckDeclarationReason_(sheet,lines,expected,sourceMode) {
   return {differences,note};
 }
 function pViewMonth_(actor,month,monitorId) {
+  pPrimeTables_(['TIMESHEETS','RECOVERIES']);
   const stored=pFindSheet_(month,monitorId),sheet=stored||{id:monitorId+'__'+month,monitorId,month,status:'DRAFT',revision:0,lines:[],comment:'',declarationNote:'',submittedAt:'',validatedAt:'',expectedSnapshot:null};
   const context=pSheetContext_(stored,month,monitorId),expected=context.expected,sourceMode=context.sourceMode,credits=pRows_('RECOVERIES'),all=pRows_('TIMESHEETS');
   const summary=pSummarize_(sheet.lines,expected,credits,all,sheet.id,monitorId,sourceMode),today=pToday_(),forecast=pForecast_(sheet.lines,today);
@@ -1075,7 +1091,8 @@ function pReview_(actor,payload) {
     pCheckReplacementConflicts_(before,all);
     const financeSource=pFinanceSource_(before.month,before.monitorId);
     if((Number(financeSource.adjustmentsCount||0)>0||Number(financeSource.adjustmentsMinutes||0)!==0||(financeSource.warnings||[]).some(w=>/corrections manuelles/i.test(w)))&&!comment)throw new Error('Expliquez le rapprochement avec les corrections de l’ancien décompte avant validation.');
-    pCalculateFinance_(summary,financeSource);
+    const finance=pCalculateFinance_(summary,financeSource);
+    if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw new Error('Complétez le tarif et confirmez les retenues et charges avant de valider cette fiche.');
     record={...record,status:'APPROVED',validatedAt:pNow_(),validatedBy:actor.id,financeSnapshot:financeSource,validationSummary:summary};
   }else{
     if(!comment)throw new Error('Un commentaire est requis pour demander une correction.');
@@ -1379,11 +1396,12 @@ function pUploadDocument_(actor, payload) {
     pCommit_(changes, actor, 'DOCUMENT_UPLOADED');
   } catch (error) {
     // Une réponse réseau perdue peut suivre une transaction réussie : préserver le fichier si la ligne existe.
-    let committed = null, checked = false;
-    try { committed = pGet_('DOCUMENTS', id); checked = true; } catch (ignored) {}
+    let committed = null;
+    try { committed = pGetFresh_('DOCUMENTS', id); } catch (ignored) {}
     if (committed && committed.fileId === document.fileId) return pDocPublic_(committed);
-    if (checked) { try { file.setTrashed(true); } catch (ignored) {} }
-    throw new Error('Le dépôt n’a pas pu être confirmé. Réessayez avec le même fichier.');
+    // Une réponse perdue ne prouve pas l'absence d'écriture. Conserver le fichier
+    // privé, même si une relecture immédiate ne voit pas encore la transaction.
+    throw new Error('Le dépôt n’a pas pu être confirmé. Le fichier est conservé. Réessayez avec le même fichier.');
   }
   return pDocPublic_(document);
 }
