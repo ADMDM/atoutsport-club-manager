@@ -265,7 +265,7 @@ function pFinanceSource_(month, monitorId) {
   if (!pPeople_().some(person => person.id === String(monitorId))) throw new Error('Personne introuvable dans l’équipe.');
   return pFinanceFrom_({
     rates: pSourceRows_('ADMIN_BOOK_ID', 'REMUNERATIONS', ['MoniteurID', 'Mois', 'PrixHeure', 'RetenuePct', 'ChargePct', 'CotisationsValidees']),
-    payments: pSourceRows_('ADMIN_BOOK_ID', 'PAIEMENTS', ['MoniteurID', 'Mois', 'Montant', 'Active']),
+    payments: typeof pAppendPortalPayments_==='function'?pAppendPortalPayments_(pSourceRows_('ADMIN_BOOK_ID','PAIEMENTS',['MoniteurID','Mois','Montant','Active'])):pSourceRows_('ADMIN_BOOK_ID','PAIEMENTS',['MoniteurID','Mois','Montant','Active']),
     adjustments: pSourceRows_('ADMIN_BOOK_ID', 'AJUSTEMENTS', ['MoniteurID', 'Date', 'Minutes', 'Active'])
   }, month, monitorId);
 }

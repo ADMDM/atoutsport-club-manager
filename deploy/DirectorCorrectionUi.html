@@ -41,13 +41,13 @@
       : 'Vous pouvez demander une correction au moniteur. La direction peut aussi corriger la fiche elle-même.';
     if (actor.role !== 'DIRECTOR' || monthData.exists === false || !['DRAFT','RETURNED','SUBMITTED'].includes(sheet.status) || panel.querySelector('[data-director-correct]')) return;
     const button = document.createElement('button');button.type='button';button.dataset.directorCorrect='true';button.textContent='Corriger moi-même';
-    button.onclick = openCorrection;
+    button.onclick = () => openCorrection();
     (panel.querySelector('.buttons') || panel).prepend(button);
   }
-  function openCorrection() {
+  function openCorrection(selectedView,onSaved) {
     if (busy || actor.role !== 'DIRECTOR') return;
     if (dirty && !confirmLeave()) return;
-    const view = monthData, original = view.sheet;
+    const view = selectedView || monthData, original = view.sheet;
     if (!original || !['DRAFT','RETURNED','SUBMITTED'].includes(original.status)) return;
     let rows = structuredClone(original.lines || []), changed = false, saving = false;
     const dialog = document.createElement('dialog');dialog.id='directorCorrectionDialog';dialog.setAttribute('aria-labelledby','dcTitle');
@@ -89,13 +89,15 @@
       const controls=[...form.querySelectorAll('input,select,textarea,button')];controls.forEach(c=>c.disabled=true);
       try{
         const result=await api('review',{decision:'CORRECT',sheetId:original.id,revision:original.revision,lines:structuredClone(rows),declarationNote:note,comment});
-        monthData=result;lines=structuredClone(result.sheet.lines);declarationNote=result.sheet.declarationNote||'';dirty=false;changed=false;
-        dialog.close();renderMonth();notify('Correction enregistrée par la direction. La fiche reste à vérifier avant validation.');
+        dirty=false;changed=false;dialog.close();
+        if(onSaved)await onSaved(result);else{monthData=result;lines=structuredClone(result.sheet.lines);declarationNote=result.sheet.declarationNote||'';renderMonth();}
+        notify('Correction enregistrée par la direction. La fiche reste à vérifier avant validation.');
       }catch(ex){error.textContent=ex.message||'Enregistrement non confirmé. Rechargez la fiche avant de réessayer.'}
       finally{saving=false;setBusyState(false);controls.forEach(c=>c.disabled=false)}
     };
     renderRows();dialog.showModal();dialog.querySelector('input,textarea')?.focus();
   }
+  window.openDirectorCorrection=openCorrection;
   const main=document.getElementById('main');
   if(main){new MutationObserver(decorate).observe(main,{childList:true,subtree:true});decorate()}
 })();

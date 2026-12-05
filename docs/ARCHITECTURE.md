@@ -65,3 +65,7 @@ Le calendrier de cette base utilise l’avant-dernier jour du mois comme échéa
 ## Compromis
 
 Google Sheets rend les données accessibles à l’administration, mais impose des quotas, des limites de taille et des précautions de concurrence. Le projet convient à une structure limitée ; aucune capacité à grande échelle n’est revendiquée. Les tests utilisent des services simulés. Les droits Google, les emails, les quotas, le rendu sur appareil et la configuration Firebase exigent une recette réelle.
+
+## Candidate 3.6 : registre heures et paiements
+
+`SETTLEMENTS`, `PAYMENTS` et `PDFJOBS` résident dans le classeur du portail. La confirmation écrit ces tables et `TIMESHEETS` atomiquement, avec `HISTORY` et `AUDIT`. L’ancien `PAIEMENTS` reste lisible ; les vues ajoutent les écritures canoniques sans les recopier entre classeurs. Le travail PDF utilise un instantané immuable et publie le document et les deux notifications dans un second commit. Les vues mensuelles pures revérifient les droits après lecture ; les mutations restent verrouillées. Voir [la procédure et les limites](EVOLUTION_VALIDATION_PAIEMENT.md).

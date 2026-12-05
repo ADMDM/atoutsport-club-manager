@@ -1,5 +1,5 @@
 /* Stockage privé du portail, distinct des tableaux TV et de l'administration v2. */
-const P_TABLES_ = ['USERS','TIMESHEETS','RECOVERIES','DOCUMENTS','OUTBOX','AUDIT','HISTORY','IDENTITY'];
+const P_TABLES_ = ['USERS','TIMESHEETS','RECOVERIES','DOCUMENTS','OUTBOX','AUDIT','HISTORY','IDENTITY','SETTLEMENTS','PAYMENTS','PDFJOBS'];
 var P_CACHE_ = {};
 var P_LAYOUT_ = {};
 var P_METADATA_ = null;
@@ -51,7 +51,7 @@ function pPrimeTables_(names){
 }
 function pGet_(name,id){return pRows_(name).find(r=>r.id===id)||null;}
 function pGetFresh_(name,id){delete P_CACHE_[name];delete P_LAYOUT_[name];return pGet_(name,id);}
-function pWithLock_(fn){const lock=LockService.getScriptLock();if(!lock.tryLock(15000))throw Error('Une opération est en cours. Réessayez dans quelques secondes.');try{P_CACHE_={};P_LAYOUT_={};P_METADATA_=null;return fn();}finally{lock.releaseLock();}}
+function pWithLock_(fn){const lock=LockService.getScriptLock();if(!lock.tryLock(15000))throw Error('Une opération est en cours. Réessayez dans quelques secondes.');try{pResetReadCaches_();return fn();}finally{lock.releaseLock();}}
 function pCommit_(changes,actor,action){
  if(!Array.isArray(changes)||!changes.length)return;
  const all=changes.slice();
@@ -80,3 +80,5 @@ function pCommit_(changes,actor,action){
   pSheet_(name).gridProperties.rowCount=t.maxRows;
  }
 }
+
+function pResetReadCaches_(){P_CACHE_={};P_LAYOUT_={};P_METADATA_=null;if(typeof pSourceReadCache_!=='undefined')pSourceReadCache_=Object.create(null);}

@@ -28,6 +28,7 @@ function pDocText_(value, maximum, required) {
 
 function pDocCanRead_(actor, document) {
   if (!document) return false;
+  if (document.generated && document.settlementId) return actor.active===true && (actor.role==='DIRECTOR' || !!actor.monitorId && actor.monitorId===document.monitorId);
   if (pDocStaff_(actor)) return true;
   if (document.visibility === 'PRIVATE') return !!actor.monitorId && document.monitorId === actor.monitorId;
   return document.visibility === 'POOL' && !!actor.monitorId && document.status !== 'ARCHIVED' &&

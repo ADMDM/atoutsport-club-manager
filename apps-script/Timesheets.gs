@@ -78,7 +78,7 @@ function pViewMonth_(actor,month,monitorId) {
   pPrimeTables_(['TIMESHEETS','RECOVERIES']);
   const stored=pFindSheet_(month,monitorId),sheet=stored||{id:monitorId+'__'+month,monitorId,month,status:'DRAFT',revision:0,lines:[],comment:'',declarationNote:'',submittedAt:'',validatedAt:'',expectedSnapshot:null};
   const context=pSheetContext_(stored,month,monitorId),expected=context.expected,sourceMode=context.sourceMode,credits=pRows_('RECOVERIES'),all=pRows_('TIMESHEETS');
-  const summary=pSummarize_(sheet.lines,expected,credits,all,sheet.id,monitorId,sourceMode),today=pToday_(),forecast=pForecast_(sheet.lines,today);
+  const summary=sheet.status==='APPROVED'&&sheet.validationSummary?{...sheet.validationSummary}:pSummarize_(sheet.lines,expected,credits,all,sheet.id,monitorId,sourceMode),today=pToday_(),forecast=pForecast_(sheet.lines,today);
   summary.forecastMinutes=forecast.workedMinutes;summary.performedMinutes=summary.workedMinutes-forecast.workedMinutes;
   let finance=null;
   if(pReviewer_(actor)){
@@ -92,7 +92,7 @@ function pViewMonth_(actor,month,monitorId) {
     }
   }
   const safeSheet={...sheet,sourceMode,poolBaselineActivities:context.poolBaselineActivities};delete safeSheet.financeSnapshot;
-  return {sheet:safeSheet,today,sourceMode,hasPlanningBaseline:sourceMode==='POOL',activities:context.activities,exists:Boolean(stored),expected,summary,finance,forecast,hasForecast:forecast.lineCount>0,submissionOpensOn:pReminderDates_(month)[0],canSubmit:pCanSubmitSheet_(actor,sheet,expected,today),canApprove:actor.role==='DIRECTOR'&&sheet.status==='SUBMITTED'&&month<today.slice(0,7),canEdit:pCanEditSheet_(actor,sheet),canCorrectSubmission:sheet.status==='SUBMITTED'&&pCanEditSheet_(actor,sheet),canReturn:pReviewer_(actor)&&(sheet.status==='SUBMITTED'||sheet.status==='DRAFT'&&pHasSubmission_(sheet)),requiresResubmission:sheet.status==='DRAFT'&&pHasSubmission_(sheet),deadline:pDeadline_(month),correctionDeadline:pCorrectionDeadline_(month),reminderDates:pReminderDates_(month),late:today>pDeadline_(month)&&['DRAFT','RETURNED'].includes(sheet.status),changedDates:sourceMode==='MANUAL'?[]:pDeclarationDifferences_(pBaselineLines_(sheet.lines,expected,sourceMode),expected)};
+  return {sheet:safeSheet,today,sourceMode,hasPlanningBaseline:sourceMode==='POOL',activities:context.activities,exists:Boolean(stored),expected,summary,finance,forecast,hasForecast:forecast.lineCount>0,submissionOpensOn:pReminderDates_(month)[0],canSubmit:pCanSubmitSheet_(actor,sheet,expected,today),settlementManaged:typeof pSettlementCovered_==='function'&&(pSettlementCovered_(month)||!!sheet.settlementId),canApprove:actor.role==='DIRECTOR'&&sheet.status==='SUBMITTED'&&month<today.slice(0,7)&&!(typeof pSettlementCovered_==='function'&&(pSettlementCovered_(month)||sheet.settlementId)),canEdit:pCanEditSheet_(actor,sheet),canCorrectSubmission:sheet.status==='SUBMITTED'&&pCanEditSheet_(actor,sheet),canReturn:pReviewer_(actor)&&(sheet.status==='SUBMITTED'||sheet.status==='DRAFT'&&pHasSubmission_(sheet)),requiresResubmission:sheet.status==='DRAFT'&&pHasSubmission_(sheet),deadline:pDeadline_(month),correctionDeadline:pCorrectionDeadline_(month),reminderDates:pReminderDates_(month),late:today>pDeadline_(month)&&['DRAFT','RETURNED'].includes(sheet.status),changedDates:sourceMode==='MANUAL'?[]:pDeclarationDifferences_(pBaselineLines_(sheet.lines,expected,sourceMode),expected)};
 }
 function pMonth_(actor,payload) {
   const month=pMonthValue_(payload.month),monitorId=pTargetMonitor_(actor,payload,false);
@@ -163,6 +163,22 @@ function pCheckReplacementConflicts_(sheet,all) {
     if(sheet.lines.some(line=>line.type!=='ABSENCE'&&line.date===l.date&&pClockValue_(line.start)<pClockValue_(l.end)&&pClockValue_(line.end)>pClockValue_(l.start)))throw new Error('Un autre moniteur a déjà un remplacement validé sur ce créneau.');
   }
 }
+function pApprovalRecord_(actor,before,comment){
+  pRequireDirector_(actor);
+  const all=pRows_('TIMESHEETS'),credits=pRows_('RECOVERIES');
+    if(before.month>=pToday_().slice(0,7))throw new Error('La validation finale est possible après la fin du mois.');
+    const context=pSheetContext_(before,before.month,before.monitorId);
+    pNormalizeSheetLines_(before.lines,before.month,before.monitorId,context);
+    const summary=pSummarize_(before.lines,context.expected,credits,all,before.id,before.monitorId,context.sourceMode);
+    if(summary.unresolvedRecoveries)throw new Error('Associez chaque récupération à une origine vérifiée et un crédit disponible.');
+    if(summary.hasPlanningBaseline&&summary.byDate.some(d=>d.differenceMinutes!==0)&&!comment)throw new Error('Expliquez les écarts avec le planning avant validation.');
+    pCheckReplacementConflicts_(before,all);
+    const financeSource=pFinanceSource_(before.month,before.monitorId);
+    if((Number(financeSource.adjustmentsCount||0)>0||Number(financeSource.adjustmentsMinutes||0)!==0||(financeSource.warnings||[]).some(w=>/corrections manuelles/i.test(w)))&&!comment)throw new Error('Expliquez le rapprochement avec les corrections de l’ancien décompte avant validation.');
+    const finance=pCalculateFinance_(summary,financeSource);
+    if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw new Error('Complétez le tarif et confirmez les retenues et charges avant de valider cette fiche.');
+    return {...before,revision:before.revision+1,comment,updatedAt:pNow_(),updatedBy:actor.id,status:'APPROVED',validatedAt:pNow_(),validatedBy:actor.id,financeSnapshot:financeSource,validationSummary:summary};
+}
 function pReview_(actor,payload) {
   const decision=String(payload.decision||'');
   if(decision==='CORRECT')return pCorrectSheetByDirector_(actor,payload);
@@ -177,18 +193,8 @@ function pReview_(actor,payload) {
   }else if(before.status!=='SUBMITTED'&&!(decision==='RETURN'&&before.status==='DRAFT'&&pHasSubmission_(before)))throw new Error('Seule une fiche envoyée peut être contrôlée.');
   let record={...before,revision:before.revision+1,comment,updatedAt:pNow_(),updatedBy:actor.id};
   if(decision==='APPROVE'){
-    if(before.month>=pToday_().slice(0,7))throw new Error('La validation finale est possible après la fin du mois.');
-    const context=pSheetContext_(before,before.month,before.monitorId);
-    pNormalizeSheetLines_(before.lines,before.month,before.monitorId,context);
-    const summary=pSummarize_(before.lines,context.expected,credits,all,before.id,before.monitorId,context.sourceMode);
-    if(summary.unresolvedRecoveries)throw new Error('Associez chaque récupération à une origine vérifiée et un crédit disponible.');
-    if(summary.hasPlanningBaseline&&summary.byDate.some(d=>d.differenceMinutes!==0)&&!comment)throw new Error('Expliquez les écarts avec le planning avant validation.');
-    pCheckReplacementConflicts_(before,all);
-    const financeSource=pFinanceSource_(before.month,before.monitorId);
-    if((Number(financeSource.adjustmentsCount||0)>0||Number(financeSource.adjustmentsMinutes||0)!==0||(financeSource.warnings||[]).some(w=>/corrections manuelles/i.test(w)))&&!comment)throw new Error('Expliquez le rapprochement avec les corrections de l’ancien décompte avant validation.');
-    const finance=pCalculateFinance_(summary,financeSource);
-    if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw new Error('Complétez le tarif et confirmez les retenues et charges avant de valider cette fiche.');
-    record={...record,status:'APPROVED',validatedAt:pNow_(),validatedBy:actor.id,financeSnapshot:financeSource,validationSummary:summary};
+    if(typeof pSettlementCovered_==='function'&&(pSettlementCovered_(before.month)||before.settlementId))throw Error('Confirmez les heures et le paiement sur la page Heures et paiements.');
+    record=pApprovalRecord_(actor,before,comment);
   }else{
     if(!comment)throw new Error('Un commentaire est requis pour demander une correction.');
     record={...record,status:'RETURNED',validatedAt:'',validatedBy:'',financeSnapshot:null,validationSummary:null};

@@ -14,9 +14,9 @@ node --test tests/*.test.cjs
 python3 scripts/check_public.py
 ```
 
-**238 tests locaux passent.** La démonstration a aussi été ouverte dans Chrome : navigation vers une fiche, formulaire « Corriger moi-même », sauvegarde d’une correction fictive et affichage de son auteur/motif. Aucune donnée réelle n’a été utilisée pour cette vérification.
+**277 tests locaux passent sur la candidate 3.6** (services Google et DOM simulés). Avant cette candidate, la démonstration historique avait aussi été ouverte dans Chrome : navigation vers une fiche, formulaire « Corriger moi-même », sauvegarde d’une correction fictive et affichage de son auteur/motif. Aucune donnée réelle n’a été utilisée pour cette vérification.
 
-Les tests portent sur les plages et calendriers, les permissions, l’authentification, les révisions, le stockage groupé, les documents, les coordonnées, l’identité, les notifications, l’aide et les corrections. Les tests de fonctions spécifiques à la candidate 3.5 ne sont pas inclus : ces fonctions ne font pas partie de la base distribuée.
+Les tests portent sur les plages et calendriers, les permissions, l’authentification, les révisions, le stockage groupé, les documents, les coordonnées, l’identité, les notifications, l’aide et les corrections. La candidate 3.6 ajoute des tests de confirmation atomique, de reprise après réponse perdue, de paiements partiels, de projection des dossiers, de PDF et des deux destinataires, de concurrence logique, de droits et de navigation simulée. La réception réelle des courriels et le nouvel affichage dans un navigateur restent à vérifier.
 
 Les services Google et le DOM sont simulés. Un test local réussi ne prouve pas la réception d’un email, le bon réglage des autorisations Google ou le fonctionnement sur tous les appareils.
 
@@ -38,16 +38,20 @@ Les services Google et le DOM sont simulés. Un test local réussi ne prouve pas
 
 ## Limites explicites
 
-- Les déclarations du portail et les décomptes de l’administration historique sont encore deux circuits. Comparer leurs résultats avant clôture et paiement.
+- Les mois migrés utilisent le registre unifié. Les mois antérieurs conservent leur circuit historique et doivent être rapprochés avant une éventuelle bascule.
 - Les montants affichés ne sont pas des virements. Le site ne se connecte pas à une banque.
 - Le lecteur Raspberry Pi / TV n’est pas inclus.
 - La démo est une simulation partielle du portail, pas une instance Google opérationnelle.
 - Les modèles de contrats sont des modèles techniques hérités du contexte belge. Ils doivent être relus et adaptés avant signature. Aucune conformité juridique générale n’est annoncée.
 - Le modèle bénévole reste un brouillon à compléter.
-- Les relevés PDF mensuels automatiques et les fonctions de la candidate 3.5 sont exclus.
+- Les relevés après paiement sont inclus dans la candidate 3.6. Une annulation ou un remboursement guidé reste à développer.
 - Les quotas Google, les limites de taille des données et le fuseau Europe/Brussels sont à prendre en compte.
 - Aucune revue indépendante de sécurité ni mesure de charge à grande échelle n’a été réalisée.
 
 ## Mise à jour et retour arrière
 
-Sauvegarder les sources et les données avant une mise à jour. Publier une nouvelle version sur le déploiement existant pour conserver son URL. En cas de régression, réaffecter la version précédente. Revenir au code précédent ne supprime pas les corrections déjà enregistrées dans les données.
+Sauvegarder les sources et les données avant une mise à jour. Publier une nouvelle version sur le déploiement existant pour conserver son URL. En cas de régression après une première confirmation, suspendre les nouvelles confirmations avec `SETTLEMENT_ENABLED=false`, tout en conservant le lecteur des nouveaux paiements. Ne pas revenir à une version qui ignore ce registre.
+
+## Publication et CI
+
+Candidate non publiée sur le portail du club. Aucun paiement, courriel ou dossier réel n’a été modifié dans cette phase. Le contrôle GitHub Actions antérieur n’a pas démarré (verrouillage du compte pour facturation, run 47500825804) ; les résultats ci-dessus sont locaux.

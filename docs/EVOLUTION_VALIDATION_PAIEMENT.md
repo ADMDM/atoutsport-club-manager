@@ -1,64 +1,71 @@
-# Une page pour confirmer les heures et un paiement effectué
+# Heures et paiement effectué — candidate 3.6
 
-## État de cette proposition
+## État au 5 décembre 2026
 
-Spécification du 5 décembre 2026. **Le parcours unifié décrit ici n’est pas encore implémenté ou déployé.** Les correctifs de cette branche portent sur la lecture groupée des tables, le refus d’une approbation sans paramètres financiers complets et la préservation des fichiers après une réponse réseau perdue. Ils ne créent aucun paiement et n’envoient aucun nouveau courrier.
+Le parcours est **implémenté dans cette branche et testé localement**. Il n’est **pas publié sur le portail du club** et n’a pas encore fait l’objet d’une recette Google ou d’une acceptation par Jean-Louis. Cette page remplace la spécification initiale qui décrivait encore un travail à réaliser.
 
-La construction et les 244 tests locaux passent, dont six nouveaux tests de régression. Ces simulations ne remplacent pas une recette Google ni une mesure de vitesse dans le navigateur.
+Le bouton **« Confirmer les heures et le paiement effectué »** valide les prestations et enregistre un règlement déjà réalisé à l’extérieur du site. Il ne fait aucun virement. Le dossier, le suivi et le décompte reprennent automatiquement les mêmes données ; aucun deuxième encodage du montant n’est nécessaire.
 
-## Comportement attendu
+## Parcours utilisateur
 
-La direction confirme les heures retenues et **un paiement déjà effectué** hors de l’application. Le bouton n’ordonne aucun virement. Le montant provient du calcul serveur et reste visible avant confirmation ; il n’est pas ressaisi dans le dossier de la personne.
+1. Ouvrir **Heures et paiements**, choisir le mois et une personne.
+2. Consulter ses plages et les écarts. La direction peut **Corriger moi-même**, ou **Demander une correction** au moniteur. Une correction directe conserve son auteur, son motif et l’envoi initial du moniteur.
+3. Vérifier le net, le montant déjà payé et le solde. Le montant proposé est le **solde**, en lecture seule. Le choix explicite « paiement partiel » permet de préciser un montant inférieur.
+4. Renseigner la date réelle, le mode et éventuellement la référence. Cocher que le paiement a déjà eu lieu, puis confirmer une seule fois.
+5. Consulter l’état du PDF et des deux courriels au même endroit. Le bouton **Actualiser** recharge les états. La préparation des documents est différée.
 
-La page mensuelle affiche les personnes ayant une activité pertinente : heures déclarées, heures attendues d’une personne active, ou remplacement du mois. Une personne inactive ayant effectué un remplacement reste visible. Une simple activation de compte ne signifie pas une présence au travail.
+Exemple fictif : net de 240 €, acompte déjà enregistré de 100 €, solde de 140 €. La confirmation ajoute **140 €**, pas 240 €. Si les 240 € étaient déjà enregistrés, une confirmation à zéro ajoute uniquement la décision et son relevé, sans nouvelle écriture de paiement.
 
-Chaque ligne présente les heures proposées et retenues, le tarif applicable, les retenues, le montant net, les paiements déjà enregistrés, le solde à enregistrer, l’état de validation et l’état du document. La direction peut ouvrir le détail sans changer de page, corriger les heures avec un motif, ou demander une correction au moniteur.
+La liste conserve le filtre existant : heures déclarées, heures attendues d’une personne active ou remplacement du mois. Ce nombre n’est ni le nombre de connexions actuelles ni une preuve de présence physique.
 
-Le bouton principal est **« Confirmer les heures et le paiement effectué »**. La date réelle, le mode et une référence sont proposés à côté du montant calculé. Une case explicite atteste que ce paiement a été effectué. Exemple fictif : décompte net de 240 €, acompte déjà enregistré de 100 €, paiement de 140 € à enregistrer. L’action ajoute 140 €, jamais 240 € une seconde fois.
+## Cohérence financière
 
-Les personnes sans tarif ou avec un rapprochement non résolu restent visibles avec une explication et une action pour résoudre le problème. Un montant nul volontaire et confirmé reste distinct d’un tarif absent. Un solde négatif exige une régularisation dédiée. Les paiements partiels restent possibles sur la même page dans un mode explicite ; ils ne sont pas marqués « soldés ».
+- `SETTLEMENTS` conserve chaque confirmation, son empreinte et son instantané de calcul.
+- `PAYMENTS` conserve les nouveaux paiements en centimes ; les anciens `PAIEMENTS` restent lisibles. Les vues réunissent ces deux registres sans recopier les nouvelles écritures dans l’ancien classeur.
+- `PDFJOBS` conserve les travaux documentaires, leur état et les destinataires autorisés.
+- L’approbation, le paiement éventuel, la confirmation et la tâche PDF sont écrits par **un seul `pCommit_`**, avec historique et audit.
+- Une requête identique retrouve son résultat. Un contenu différent avec le même identifiant est refusé. Une révision ou une base financière modifiée impose une nouvelle prévisualisation.
+- Le navigateur garde la référence d’une confirmation incertaine pendant la session. Une vérification sous verrou retrouve le résultat ou confirme son absence avant une nouvelle saisie.
+- Les décomptes des mois migrés utilisent les heures et tarifs validés. Avant validation, le montant définitif reste indisponible. Le statut du suivi mensuel provient de la fiche du portail.
+- Les chemins historiques de saisie de paiement et de clôture sont bloqués côté serveur pour les mois migrés. Les dossiers ouvrent la nouvelle page. Une clôture historique existante doit être rapprochée et rouverte avant une nouvelle confirmation.
 
-## Une source de vérité pour le décompte
+Une réouverture ne supprime aucun paiement ni relevé. Après correction, une nouvelle version peut confirmer le complément restant. Un trop-perçu bloque tout nouveau paiement : **la saisie guidée d’un remboursement ou d’une annulation comptable reste à développer**. Aucun remboursement fictif n’est créé pour équilibrer les chiffres.
 
-Aujourd’hui, `pReview_` approuve une déclaration et conserve son calcul, tandis que `payrollReport_` calcule le décompte historique depuis le planning et les ajustements. Les déclarations sont prises en compte par ce dernier pour la visibilité, pas comme base unique des heures payables. `monthlyFollowup_` conserve encore un statut manuel indépendant.
+## Documents et notifications
 
-Le futur décompte doit partir des heures retenues et des paramètres figés pour la période. Le planning demeure la référence de comparaison. Les corrections historiques doivent être rapprochées pour éviter de les compter à la fois dans la déclaration et dans un ajustement. Les tarifs du contrat et les tarifs de rémunération mensuelle ont des usages différents : aucune copie rétroactive automatique.
+Le document est un **Décompte des prestations et du paiement**, pas un bulletin de paie officiel. Il présente la période, les plages, les heures rémunérables, le tarif, les retenues, le net, le paiement de cette confirmation, le cumul payé et le solde. Les versions antérieures sont conservées.
 
-Le dossier, le suivi mensuel, la vue du moniteur et le document doivent lire le même décompte. Les anciens boutons de saisie de paiement doivent rediriger vers ce parcours lorsqu’il est activé, et non conserver une seconde voie d’écriture.
+La conversion en PDF se fait hors du verrou financier. Un nom déterministe permet de retrouver un fichier créé avant une interruption. Le document privé et les deux notifications sont ensuite publiés ensemble. Un échec du PDF ne défait pas le paiement ; sa relance ne réécrit pas les heures ou l’argent.
 
-## Commande serveur et reprise
+Chaque courrier référence le même PDF et un compte précis. Le compte, son adresse actuelle, son rôle et son association au moniteur sont revérifiés avant l’envoi. Un compte révoqué ou une association modifiée annule l’envoi correspondant. Le relevé est accessible à son moniteur et à la direction.
 
-1. Une prévisualisation serveur produit un devis de calcul avec identifiant de fiche, révision, montant en centimes et empreinte des sources financières.
-2. La confirmation transmet un identifiant de requête stable, cette révision et cette empreinte, ainsi que l’attestation de paiement, la date, le mode et la référence. Les nombres du navigateur ne font pas autorité.
-3. Sous un verrou court, le serveur relit le compte et ses droits, les révisions, les tarifs et les paiements existants. Un changement impose une nouvelle prévisualisation. Il vérifie aussi remplacements, récupérations, périodes et corrections.
-4. Une seule transaction dans le registre canonique enregistre l’approbation, le paiement, l’événement d’historique, le résultat de la commande et la tâche de génération documentaire.
-5. Après perte de réponse, une nouvelle demande avec le même identifiant retrouve ce résultat. Réutiliser cet identifiant avec un contenu différent est refusé. Deux identifiants distincts visant une même révision ne doivent pas créer deux paiements.
-6. La génération du PDF, sa publication et les deux courriers sont exécutés après la transaction. Leur reprise ne relance jamais l’écriture financière.
+« Envoi confirmé par Google » ne signifie pas que le destinataire a lu le message. Une interruption d’envoi reste à vérifier ; la relance manuelle demande une explication pour éviter un renvoi aveugle.
 
-Deux classeurs Sheets et Drive ne partagent pas une transaction atomique. Il faut donc un registre canonique unique et des projections reprenables vers l’administration historique, avec identifiants stables et état de synchronisation visible. Ajouter des appels successifs à l’approbation puis à `saveManagementRow` ne suffit pas.
+## Installation et bascule
 
-La rectification d’un mois payé conserve l’ancienne décision et son PDF. Elle crée une version et, si nécessaire, une régularisation ; elle n’efface pas le paiement effectué.
+Procédure technique, à effectuer d’abord sur une copie de recette avec des personnes fictives :
 
-## Document et courrier
+1. Sauvegarder sources, propriétés, données et documents. Comparer la version effectivement publiée avec la version auditée. Ne pas remplacer une installation privée par l’installateur générique du dépôt public.
+2. Mettre à jour les six fichiers de `deploy/`, dont le nouveau fichier HTML **SettlementUi**. Conserver les identifiants, les comptes et les propriétés de l’instance.
+3. Exécuter `INSTALL_SETTLEMENTS_()` depuis l’éditeur autorisé : crée les trois tables manquantes et le déclencheur PDF toutes les cinq minutes. Cela n’active pas le nouveau parcours.
+4. Rapprocher les paiements et clôtures historiques. Définir `SETTLEMENT_FROM_MONTH` au premier mois à traiter dans le nouveau circuit, au format `AAAA-MM`. Il n’existe pas de mois de bascule choisi automatiquement.
+5. Vérifier le dossier Drive privé, les comptes activés du moniteur et de la direction, `DIRECTOR_NOTIFICATION_USER_ID`, l’adresse vérifiée de chacun, les notifications et le déclencheur `pDeliverMail_`.
+6. Exécuter `ENABLE_SETTLEMENTS_()` : vérifie les prérequis, fixe `SETTLEMENT_START_MONTH` et active le circuit. La période déjà migrée ne peut plus être déplacée par cette fonction.
+7. Publier une nouvelle version sur le déploiement existant, puis vérifier un parcours complet avec réception réelle des deux messages. Aucune opération financière d’essai sur les dossiers réels.
 
-Le document présente la période, les heures retenues, les tarifs et retenues, le net dû, les paiements enregistrés, le solde, la date de validation et un numéro de version. Intitulé proposé : **Décompte mensuel des prestations et du paiement**. Il ne faut pas présenter automatiquement ce relevé comme un bulletin de paie officiel.
+Apps Script peut masquer les fonctions privées suffixées `_` dans le menu d’exécution. Dans ce cas, utiliser temporairement des wrappers d’éditeur, sans les déployer :
 
-Le même PDF est archivé une fois dans les documents privés du moniteur. Deux notifications autorisées séparément, à la direction et au moniteur, référencent cette même version. Le rôle et l’adresse du destinataire sont vérifiés au moment de l’envoi ; aucune liste globale de destinataires n’est acceptée depuis le navigateur.
+```javascript
+function runInstallSettlements(){ return INSTALL_SETTLEMENTS_(); }
+function runEnableSettlements(){ return ENABLE_SETTLEMENTS_(); }
+```
 
-Afficher séparément « paiement enregistré », « PDF en préparation / disponible / en erreur » et « courrier en attente / envoi confirmé / résultat incertain ». Une acceptation par le transport de courrier ne prouve pas une lecture ni une livraison dans la boîte de réception. Un envoi incertain appelle une vérification, pas un renvoi aveugle.
+Supprimer les wrappers avant publication. Les fonctions d’installation vérifient l’identité de l’installateur ; elles ne sont pas des routes du portail.
 
-## Performance
+**Pause :** mettre `SETTLEMENT_ENABLED=false` conserve les lectures des paiements déjà enregistrés et bloque les nouvelles confirmations. Ne pas revenir à une ancienne version qui ignore `PAYMENTS` et `SETTLEMENTS` après la première écriture. Conserver ce lecteur même pendant un correctif ou une suspension.
 
-Le verrou global couvre actuellement toutes les requêtes RPC et le lot d’envoi de courriers. Il doit être réduit après une séparation explicite des lectures réellement pures et des mutations. Les contrôles de révocation et les révisions doivent rester effectifs.
+## Vérification restante
 
-Les correctifs actuels regroupent les lectures `TIMESHEETS` et `RECOVERIES` nécessaires à une vue mensuelle, avec un cache limité à l’exécution. Le test du mécanisme sur trois tables passe de quatre appels distants (métadonnées comprises) à deux. Cela ne signifie pas que le site est deux fois plus rapide.
+Recette réelle Google : installation incrémentale, comptes et permissions Drive, conversion PDF, quota courrier, réception dans les deux boîtes, deux sessions concurrentes, téléphone/iPad/ordinateur, clavier, affichage, récupération après coupure réseau. Les tests locaux ne prouvent pas ces résultats distants.
 
-Étapes suivantes : limiter les relectures des tables dans le dossier historique, construire les index mensuels une fois, conserver la coque de l’interface administrative entre les navigations, puis mesurer les requêtes et les octets. Déplacer seulement le HTML sur un autre hébergeur ne supprimera pas les appels Apps Script.
-
-## Recette et bascule
-
-Tester dans un projet Google isolé : confirmation nominale, paiement déjà enregistré, acompte, solde nul, trop-perçu, double clic, réponse perdue après commit, double session, révision modifiée, tarif absent, taux nul confirmé, absence/remplacement, récupération déjà payée, correction après paiement, panne PDF, panne courrier, changement d’adresse et refus pour un autre moniteur ou un rôle non autorisé.
-
-Comparer les résultats des deux moteurs sur les données de recette avant de migrer. Rapprocher séparément les paiements existants sans modifier leur date réelle ni leur mois d’imputation. Conserver les identifiants, les documents et les historiques. Activer ensuite le nouveau parcours par paramètre, après contrôle des résultats et sauvegarde. Un retour à l’ancien écran doit maintenir le nouveau registre financier lisible : revenir en arrière ne doit pas oublier un paiement.
-
-Mesurer avant/après sur les mêmes comptes et mois : connexion, suivi, détail, validation, documents et retour au suivi ; vingt lectures par parcours, médiane et 95e percentile, session froide et chaude. Utiliser uniquement des données fictives pour les essais de mutation ou de concurrence. Refaire la recette sur téléphone, iPad et ordinateur, y compris les erreurs réseau et la navigation au clavier.
+La démo facultative `/demo/?role=DIRECTOR&payments=1` montre le parcours avec des données fictives. Elle simule le paiement ; elle ne fabrique pas le PDF et n’envoie aucun courrier. Recharger efface ses changements.

@@ -11,5 +11,7 @@
   "Setup",
   "LegacyAdmin",
   "Main",
-  "DirectorCorrection"
+  "DirectorCorrection",
+  "Settlements",
+  "SettlementDocuments"
 ]

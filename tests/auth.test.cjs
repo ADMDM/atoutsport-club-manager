@@ -116,6 +116,16 @@ test('la RPC relit les droits sous verrou et refuse une révocation simultanée'
  const result=ctx.portalRpc(token(),'bootstrap',{});
  assert.equal(entered,true);assert.equal(result.ok,false);assert.match(result.error,/pas actif/);
 });
+test('les vues pures ne prennent pas le verrou et refusent une révocation pendant la lecture',()=>{
+ for(const change of [()=>{},db=>db.USERS[0].active=false,db=>db.USERS[0].role='TECHNICAL',db=>db.USERS[0].monitorId='MON-B']){
+  const {ctx,db}=harness({users:[alice]});
+  for(const key of ['pMonth_','pSaveDraft_','pSubmit_','pDashboard_','pReview_','pRecoveries_','pSaveRecovery_','pAssignRecovery_','pDocuments_','pUploadDocument_','pDownloadDocument_','pReviewDocument_','pMailLog_','pRetryMail_','pLegacyUi_','pLegacy_','pGetIdentity_','pRevealIdentity_','pSubmitIdentity_','pReviewIdentity_','pGetProfile_','pSaveProfile_','pRequestProfileEmail_'])ctx[key]=()=>({});
+  let resets=0,locks=0;ctx.pResetReadCaches_=()=>resets++;ctx.pWithLock_=fn=>{locks++;return fn()};ctx.pMonth_=()=>{change(db);return {privateValue:'own sheet'}};
+  vm.runInContext(main,ctx);const result=ctx.portalRpc(token(),'month',{});
+  assert.equal(locks,0);assert.equal(resets,2);assert.equal(result.ok,db.USERS[0].active&&db.USERS[0].role==='MONITOR'&&db.USERS[0].monitorId==='MON-A');
+  if(!result.ok)assert.equal(result.data,undefined);
+ }
+});
 test('surface publique limitée à la page, sa configuration et le point RPC authentifié',()=>{
  const exposed=[];
  for(const file of fs.readdirSync(path.join(__dirname,'../apps-script')).filter(f=>f.endsWith('.gs'))){

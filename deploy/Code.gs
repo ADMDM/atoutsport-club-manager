@@ -1,6 +1,6 @@
 // ===== Storage.gs =====
 /* Stockage privé du portail, distinct des tableaux TV et de l'administration v2. */
-const P_TABLES_ = ['USERS','TIMESHEETS','RECOVERIES','DOCUMENTS','OUTBOX','AUDIT','HISTORY','IDENTITY'];
+const P_TABLES_ = ['USERS','TIMESHEETS','RECOVERIES','DOCUMENTS','OUTBOX','AUDIT','HISTORY','IDENTITY','SETTLEMENTS','PAYMENTS','PDFJOBS'];
 var P_CACHE_ = {};
 var P_LAYOUT_ = {};
 var P_METADATA_ = null;
@@ -52,7 +52,7 @@ function pPrimeTables_(names){
 }
 function pGet_(name,id){return pRows_(name).find(r=>r.id===id)||null;}
 function pGetFresh_(name,id){delete P_CACHE_[name];delete P_LAYOUT_[name];return pGet_(name,id);}
-function pWithLock_(fn){const lock=LockService.getScriptLock();if(!lock.tryLock(15000))throw Error('Une opération est en cours. Réessayez dans quelques secondes.');try{P_CACHE_={};P_LAYOUT_={};P_METADATA_=null;return fn();}finally{lock.releaseLock();}}
+function pWithLock_(fn){const lock=LockService.getScriptLock();if(!lock.tryLock(15000))throw Error('Une opération est en cours. Réessayez dans quelques secondes.');try{pResetReadCaches_();return fn();}finally{lock.releaseLock();}}
 function pCommit_(changes,actor,action){
  if(!Array.isArray(changes)||!changes.length)return;
  const all=changes.slice();
@@ -81,6 +81,8 @@ function pCommit_(changes,actor,action){
   pSheet_(name).gridProperties.rowCount=t.maxRows;
  }
 }
+
+function pResetReadCaches_(){P_CACHE_={};P_LAYOUT_={};P_METADATA_=null;if(typeof pSourceReadCache_!=='undefined')pSourceReadCache_=Object.create(null);}
 
 
 // ===== Auth.gs =====
@@ -430,7 +432,7 @@ function pFinanceSource_(month, monitorId) {
   if (!pPeople_().some(person => person.id === String(monitorId))) throw new Error('Personne introuvable dans l’équipe.');
   return pFinanceFrom_({
     rates: pSourceRows_('ADMIN_BOOK_ID', 'REMUNERATIONS', ['MoniteurID', 'Mois', 'PrixHeure', 'RetenuePct', 'ChargePct', 'CotisationsValidees']),
-    payments: pSourceRows_('ADMIN_BOOK_ID', 'PAIEMENTS', ['MoniteurID', 'Mois', 'Montant', 'Active']),
+    payments: typeof pAppendPortalPayments_==='function'?pAppendPortalPayments_(pSourceRows_('ADMIN_BOOK_ID','PAIEMENTS',['MoniteurID','Mois','Montant','Active'])):pSourceRows_('ADMIN_BOOK_ID','PAIEMENTS',['MoniteurID','Mois','Montant','Active']),
     adjustments: pSourceRows_('ADMIN_BOOK_ID', 'AJUSTEMENTS', ['MoniteurID', 'Date', 'Minutes', 'Active'])
   }, month, monitorId);
 }
@@ -983,7 +985,7 @@ function pViewMonth_(actor,month,monitorId) {
   pPrimeTables_(['TIMESHEETS','RECOVERIES']);
   const stored=pFindSheet_(month,monitorId),sheet=stored||{id:monitorId+'__'+month,monitorId,month,status:'DRAFT',revision:0,lines:[],comment:'',declarationNote:'',submittedAt:'',validatedAt:'',expectedSnapshot:null};
   const context=pSheetContext_(stored,month,monitorId),expected=context.expected,sourceMode=context.sourceMode,credits=pRows_('RECOVERIES'),all=pRows_('TIMESHEETS');
-  const summary=pSummarize_(sheet.lines,expected,credits,all,sheet.id,monitorId,sourceMode),today=pToday_(),forecast=pForecast_(sheet.lines,today);
+  const summary=sheet.status==='APPROVED'&&sheet.validationSummary?{...sheet.validationSummary}:pSummarize_(sheet.lines,expected,credits,all,sheet.id,monitorId,sourceMode),today=pToday_(),forecast=pForecast_(sheet.lines,today);
   summary.forecastMinutes=forecast.workedMinutes;summary.performedMinutes=summary.workedMinutes-forecast.workedMinutes;
   let finance=null;
   if(pReviewer_(actor)){
@@ -997,7 +999,7 @@ function pViewMonth_(actor,month,monitorId) {
     }
   }
   const safeSheet={...sheet,sourceMode,poolBaselineActivities:context.poolBaselineActivities};delete safeSheet.financeSnapshot;
-  return {sheet:safeSheet,today,sourceMode,hasPlanningBaseline:sourceMode==='POOL',activities:context.activities,exists:Boolean(stored),expected,summary,finance,forecast,hasForecast:forecast.lineCount>0,submissionOpensOn:pReminderDates_(month)[0],canSubmit:pCanSubmitSheet_(actor,sheet,expected,today),canApprove:actor.role==='DIRECTOR'&&sheet.status==='SUBMITTED'&&month<today.slice(0,7),canEdit:pCanEditSheet_(actor,sheet),canCorrectSubmission:sheet.status==='SUBMITTED'&&pCanEditSheet_(actor,sheet),canReturn:pReviewer_(actor)&&(sheet.status==='SUBMITTED'||sheet.status==='DRAFT'&&pHasSubmission_(sheet)),requiresResubmission:sheet.status==='DRAFT'&&pHasSubmission_(sheet),deadline:pDeadline_(month),correctionDeadline:pCorrectionDeadline_(month),reminderDates:pReminderDates_(month),late:today>pDeadline_(month)&&['DRAFT','RETURNED'].includes(sheet.status),changedDates:sourceMode==='MANUAL'?[]:pDeclarationDifferences_(pBaselineLines_(sheet.lines,expected,sourceMode),expected)};
+  return {sheet:safeSheet,today,sourceMode,hasPlanningBaseline:sourceMode==='POOL',activities:context.activities,exists:Boolean(stored),expected,summary,finance,forecast,hasForecast:forecast.lineCount>0,submissionOpensOn:pReminderDates_(month)[0],canSubmit:pCanSubmitSheet_(actor,sheet,expected,today),settlementManaged:typeof pSettlementCovered_==='function'&&(pSettlementCovered_(month)||!!sheet.settlementId),canApprove:actor.role==='DIRECTOR'&&sheet.status==='SUBMITTED'&&month<today.slice(0,7)&&!(typeof pSettlementCovered_==='function'&&(pSettlementCovered_(month)||sheet.settlementId)),canEdit:pCanEditSheet_(actor,sheet),canCorrectSubmission:sheet.status==='SUBMITTED'&&pCanEditSheet_(actor,sheet),canReturn:pReviewer_(actor)&&(sheet.status==='SUBMITTED'||sheet.status==='DRAFT'&&pHasSubmission_(sheet)),requiresResubmission:sheet.status==='DRAFT'&&pHasSubmission_(sheet),deadline:pDeadline_(month),correctionDeadline:pCorrectionDeadline_(month),reminderDates:pReminderDates_(month),late:today>pDeadline_(month)&&['DRAFT','RETURNED'].includes(sheet.status),changedDates:sourceMode==='MANUAL'?[]:pDeclarationDifferences_(pBaselineLines_(sheet.lines,expected,sourceMode),expected)};
 }
 function pMonth_(actor,payload) {
   const month=pMonthValue_(payload.month),monitorId=pTargetMonitor_(actor,payload,false);
@@ -1068,6 +1070,22 @@ function pCheckReplacementConflicts_(sheet,all) {
     if(sheet.lines.some(line=>line.type!=='ABSENCE'&&line.date===l.date&&pClockValue_(line.start)<pClockValue_(l.end)&&pClockValue_(line.end)>pClockValue_(l.start)))throw new Error('Un autre moniteur a déjà un remplacement validé sur ce créneau.');
   }
 }
+function pApprovalRecord_(actor,before,comment){
+  pRequireDirector_(actor);
+  const all=pRows_('TIMESHEETS'),credits=pRows_('RECOVERIES');
+    if(before.month>=pToday_().slice(0,7))throw new Error('La validation finale est possible après la fin du mois.');
+    const context=pSheetContext_(before,before.month,before.monitorId);
+    pNormalizeSheetLines_(before.lines,before.month,before.monitorId,context);
+    const summary=pSummarize_(before.lines,context.expected,credits,all,before.id,before.monitorId,context.sourceMode);
+    if(summary.unresolvedRecoveries)throw new Error('Associez chaque récupération à une origine vérifiée et un crédit disponible.');
+    if(summary.hasPlanningBaseline&&summary.byDate.some(d=>d.differenceMinutes!==0)&&!comment)throw new Error('Expliquez les écarts avec le planning avant validation.');
+    pCheckReplacementConflicts_(before,all);
+    const financeSource=pFinanceSource_(before.month,before.monitorId);
+    if((Number(financeSource.adjustmentsCount||0)>0||Number(financeSource.adjustmentsMinutes||0)!==0||(financeSource.warnings||[]).some(w=>/corrections manuelles/i.test(w)))&&!comment)throw new Error('Expliquez le rapprochement avec les corrections de l’ancien décompte avant validation.');
+    const finance=pCalculateFinance_(summary,financeSource);
+    if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw new Error('Complétez le tarif et confirmez les retenues et charges avant de valider cette fiche.');
+    return {...before,revision:before.revision+1,comment,updatedAt:pNow_(),updatedBy:actor.id,status:'APPROVED',validatedAt:pNow_(),validatedBy:actor.id,financeSnapshot:financeSource,validationSummary:summary};
+}
 function pReview_(actor,payload) {
   const decision=String(payload.decision||'');
   if(decision==='CORRECT')return pCorrectSheetByDirector_(actor,payload);
@@ -1082,18 +1100,8 @@ function pReview_(actor,payload) {
   }else if(before.status!=='SUBMITTED'&&!(decision==='RETURN'&&before.status==='DRAFT'&&pHasSubmission_(before)))throw new Error('Seule une fiche envoyée peut être contrôlée.');
   let record={...before,revision:before.revision+1,comment,updatedAt:pNow_(),updatedBy:actor.id};
   if(decision==='APPROVE'){
-    if(before.month>=pToday_().slice(0,7))throw new Error('La validation finale est possible après la fin du mois.');
-    const context=pSheetContext_(before,before.month,before.monitorId);
-    pNormalizeSheetLines_(before.lines,before.month,before.monitorId,context);
-    const summary=pSummarize_(before.lines,context.expected,credits,all,before.id,before.monitorId,context.sourceMode);
-    if(summary.unresolvedRecoveries)throw new Error('Associez chaque récupération à une origine vérifiée et un crédit disponible.');
-    if(summary.hasPlanningBaseline&&summary.byDate.some(d=>d.differenceMinutes!==0)&&!comment)throw new Error('Expliquez les écarts avec le planning avant validation.');
-    pCheckReplacementConflicts_(before,all);
-    const financeSource=pFinanceSource_(before.month,before.monitorId);
-    if((Number(financeSource.adjustmentsCount||0)>0||Number(financeSource.adjustmentsMinutes||0)!==0||(financeSource.warnings||[]).some(w=>/corrections manuelles/i.test(w)))&&!comment)throw new Error('Expliquez le rapprochement avec les corrections de l’ancien décompte avant validation.');
-    const finance=pCalculateFinance_(summary,financeSource);
-    if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw new Error('Complétez le tarif et confirmez les retenues et charges avant de valider cette fiche.');
-    record={...record,status:'APPROVED',validatedAt:pNow_(),validatedBy:actor.id,financeSnapshot:financeSource,validationSummary:summary};
+    if(typeof pSettlementCovered_==='function'&&(pSettlementCovered_(before.month)||before.settlementId))throw Error('Confirmez les heures et le paiement sur la page Heures et paiements.');
+    record=pApprovalRecord_(actor,before,comment);
   }else{
     if(!comment)throw new Error('Un commentaire est requis pour demander une correction.');
     record={...record,status:'RETURNED',validatedAt:'',validatedBy:'',financeSnapshot:null,validationSummary:null};
@@ -1171,6 +1179,7 @@ function pDocText_(value, maximum, required) {
 
 function pDocCanRead_(actor, document) {
   if (!document) return false;
+  if (document.generated && document.settlementId) return actor.active===true && (actor.role==='DIRECTOR' || !!actor.monitorId && actor.monitorId===document.monitorId);
   if (pDocStaff_(actor)) return true;
   if (document.visibility === 'PRIVATE') return !!actor.monitorId && document.monitorId === actor.monitorId;
   return document.visibility === 'POOL' && !!actor.monitorId && document.status !== 'ARCHIVED' &&
@@ -1548,6 +1557,7 @@ function pPrepareReminders_(){
 function pMailRecipient_(message,today){
  const reminder=pIsReminder_(message);
  if(reminder){const reason=pReminderCancellation_(message,today);if(reason)return {cancel:reason};if(!message.userId)return {cancel:'Compte personnel du rappel introuvable.'};}
+ if(message.kind==='SETTLEMENT'){try{pSettlementMailAllowed_(message);}catch(e){return {cancel:e.message};}}
  if(!message.userId)return {to:message.to};
  const user=pGet_('USERS',message.userId);
  if(!user||user.active!==true||user.deleted)return {cancel:'Accès du destinataire désactivé ou supprimé.'};
@@ -1563,34 +1573,39 @@ function pMailRecipient_(message,today){
 }
 function pDeliverMail_(){
  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {sent:0,disabled:true};
- return pWithLock_(()=>{
-  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {sent:0,disabled:true};
-  let sent=0;const actor={id:'MAIL_SERVICE'},now=Date.now(),today=pToday_();
-  let cancelled=pCancelPendingReminders_(today);
-  // Après interruption au milieu de sendEmail, ne pas renvoyer automatiquement un message potentiellement déjà délivré.
+ const batch=pWithLock_(()=>{
+  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {disabled:true};
+  const actor={id:'MAIL_SERVICE'},now=Date.now(),cancelled=pCancelPendingReminders_(pToday_());
+  // Un envoi interrompu reste incertain : aucune relance automatique.
   for(const m of pRows_('OUTBOX').filter(m=>m.status==='SENDING'&&now-new Date(m.sendingAt).getTime()>15*60000))pCommit_([{table:'OUTBOX',record:{...m,status:'UNKNOWN',revision:m.revision+1,error:'Envoi interrompu : vérifier avant nouvelle tentative.'}}],actor,'MAIL_INDETERMINE');
-  const pending=pRows_('OUTBOX').filter(m=>m.status==='PENDING'&&(!m.nextAttemptAt||new Date(m.nextAttemptAt).getTime()<=now)).slice(0,10);
-  let cancelledInBatch=0;
-  for(const m of pending){
-   const recipient=pMailRecipient_(m,today);
-   if(recipient.cancel){pCommit_([{table:'OUTBOX',record:{...m,status:'CANCELLED',text:'',revision:m.revision+1,cancelReason:recipient.cancel}}],actor,'MAIL_ANNULE');cancelled++;cancelledInBatch++;continue;}
-   if(MailApp.getRemainingDailyQuota()<1)break;
-   const claimed={...m,to:recipient.to,status:'SENDING',sendingAt:pNow_(),attempts:m.attempts+1,revision:m.revision+1};
-   pCommit_([{table:'OUTBOX',record:claimed}],actor,'MAIL_DEBUT');
-   try{
-    const configuredUrl=pProperties_().getProperty('APP_URL')||'';
-    const appUrl=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(configuredUrl)?configuredUrl:'';
-    const body=m.text+(m.text.includes(appUrl)||!appUrl?'':'\n\nOuvrir votre espace : '+appUrl);
-    MailApp.sendEmail({to:recipient.to,subject:m.subject,body,name:'AtoutSport — Gestion administrative'});
-   }catch(error){
-    // Une exception réseau peut survenir après délivrance : signaler plutôt que risquer un doublon silencieux.
-    pCommit_([{table:'OUTBOX',record:{...claimed,status:'FAILED',revision:claimed.revision+1,error:'Envoi non confirmé. Vérification puis relance manuelle nécessaire.'}}],actor,'MAIL_ECHEC');continue;
-   }
-   // Ne pas placer ce commit dans le catch de l'envoi : si son résultat est incertain, conserver SENDING/UNKNOWN.
-   pCommit_([{table:'OUTBOX',record:{...claimed,status:'SENT',sentAt:pNow_(),text:'',revision:claimed.revision+1}}],actor,'MAIL_ENVOYE');sent++;
-  }
-  return {sent,cancelled,pending:pending.length-sent-cancelledInBatch};
+  return {cancelled,ids:pRows_('OUTBOX').filter(m=>m.status==='PENDING'&&(!m.nextAttemptAt||new Date(m.nextAttemptAt).getTime()<=now)).slice(0,10).map(m=>m.id)};
  });
+ if(batch.disabled)return {sent:0,disabled:true};
+ let sent=0,cancelled=batch.cancelled,completed=0;
+ // Libérer le verrou entre les courriels : les autres écritures peuvent avancer.
+ for(const id of batch.ids){const result=pWithLock_(()=>pDeliverMailMessage_(id));if(result.stop)break;sent+=result.sent||0;cancelled+=result.cancelled||0;completed+=result.completed||0;}
+ return {sent,cancelled,pending:batch.ids.length-completed};
+}
+function pDeliverMailMessage_(id){
+ if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {stop:true};
+ const m=pGet_('OUTBOX',id),actor={id:'MAIL_SERVICE'};
+ if(!m||m.status!=='PENDING')return {completed:1};
+ const recipient=pMailRecipient_(m,pToday_());
+ if(recipient.cancel){pCommit_([{table:'OUTBOX',record:{...m,status:'CANCELLED',text:'',revision:m.revision+1,cancelReason:recipient.cancel}}],actor,'MAIL_ANNULE');return {cancelled:1,completed:1};}
+ if(MailApp.getRemainingDailyQuota()<1)return {stop:true};
+ const claimed={...m,to:recipient.to,status:'SENDING',sendingAt:pNow_(),attempts:m.attempts+1,revision:m.revision+1};
+ pCommit_([{table:'OUTBOX',record:claimed}],actor,'MAIL_DEBUT');
+ try{
+  const configuredUrl=pProperties_().getProperty('APP_URL')||'';
+  const appUrl=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(configuredUrl)?configuredUrl:'';
+  const body=m.text+(m.text.includes(appUrl)||!appUrl?'':'\n\nOuvrir votre espace : '+appUrl);
+  const attachments=m.kind==='SETTLEMENT'?pSettlementAttachments_(m):[];
+  MailApp.sendEmail({to:recipient.to,subject:m.subject,body,...(attachments.length?{attachments}:{}),name:'AtoutSport — Gestion administrative'});
+ }catch(error){
+  pCommit_([{table:'OUTBOX',record:{...claimed,status:'FAILED',revision:claimed.revision+1,error:'Envoi non confirmé. Vérification puis relance manuelle nécessaire.'}}],actor,'MAIL_ECHEC');return {};
+ }
+ // Si l'accusé d'écriture est perdu, ne pas refaire sendEmail.
+ pCommit_([{table:'OUTBOX',record:{...claimed,status:'SENT',sentAt:pNow_(),text:'',revision:claimed.revision+1}}],actor,'MAIL_ENVOYE');return {sent:1,completed:1};
 }
 function pMailLog_(actor){pDirector_(actor);return {rows:pRows_('OUTBOX').slice(-100).map(({text,...safe})=>safe)};}
 function pRetryMail_(actor,p){
@@ -1819,6 +1834,7 @@ function pLegacyAccess_(actor,payload) {
  const p=payload||{};
  if(typeof p.method!=='string'||!P_LEGACY_METHODS_.includes(p.method)||!Array.isArray(p.args)||p.args.length>8)throw Error('Commande administrative non autorisée.');
  if(actor.role!=='DIRECTOR') {
+  if(p.method==='saveManagementRow'&&p.args[0]==='PAIEMENTS')throw Error('Les paiements sont réservés à la direction.');
   if(['closePayroll','reopenPayroll','uploadSignedContract'].includes(p.method))throw Error('Cette validation est réservée à la direction.');
   if(['previewStudentContract','generateStudentContract'].includes(p.method)&&p.args[0]&&(p.args[0].employerSigned===true||p.args[0].validated===true))throw Error('La validation et la signature employeur sont réservées à la direction.');
   if(p.method==='saveSport'&&p.args[0]==='SUIVI_MENSUEL'&&p.args[1]&&p.args[1].StatutFiche==='VALIDEE')throw Error('Cette validation est réservée à la direction.');
@@ -1837,6 +1853,7 @@ function pLegacy_(actor,payload) {
    const id=String(p.args[0]||'');
    return {file:pDownloadDocument_(actor,{id:id.startsWith('portal:')?id.slice(7):'legacy:'+id})};
   }
+  context.readOnly=['bootstrap','loadTable','loadManagementTable','payrollReport','loadTeam','loadSport','monthlyFollowup','loadContractForm','loadContracts','loadMonitorDossier'].includes(p.method);
   const legacy=pLegacyFactory_(context);
   if(p.method==='archiveDocument'&&String(p.args[0]||'').startsWith('portal:')){
    pDocArchivePortal_(actor,{id:String(p.args[0]).slice(7),active:p.args[1],revision:p.args[3]});
@@ -1857,6 +1874,7 @@ function pLegacy_(actor,payload) {
   if(['loadContracts','markContractSent','uploadSignedContract'].includes(p.method)&&result&&Array.isArray(result.rows))result.rows=result.rows.map(row=>{const safe={...row};delete safe.FichierID;return safe;});
   if(p.method==='bootstrap'&&result){delete result.sheetUrl;result.accessRole=actor.role;}
   if(p.method==='payrollReport'&&result)delete result.bookUrl;
+  if(p.method==='monthlyFollowup'&&result&&typeof pProjectMonthlyFollowup_==='function')return pProjectMonthlyFollowup_(actor,result);
   if(p.method==='generateStudentContract'&&result){delete result.url;result.file=pDownloadDocument_(actor,{id:'legacy:'+result.id});}
   return result;
  } finally {context.actor=null;}
@@ -1893,9 +1911,12 @@ function table_(name) {
   if (!sheet) throw new Error('Onglet manquant : '+name);
   return sheet;
 }
+const legacyRowsCache_=new Map();
 function rows_(sheet) {
+  const key=context.readOnly&&sheet.getParent?sheet.getParent().getId()+':'+sheet.getName():null;
+  if(key&&legacyRowsCache_.has(key))return JSON.parse(JSON.stringify(legacyRowsCache_.get(key)));
   const values = sheet.getDataRange().getValues(), headers = values.shift();
-  return values.filter(r=>r[0]!=='' ).map(row=>Object.fromEntries(headers.map((h,i)=>{
+  const parsed=values.filter(r=>r[0]!=='' ).map(row=>Object.fromEntries(headers.map((h,i)=>{
     let v=row[i];
     if (v instanceof Date) {
       const fmt = h.startsWith('Heure') ? 'HH:mm' : (h==='DerniereModification'||sheet.getName()==='URGENCES' && h.startsWith('Date')) ? "yyyy-MM-dd'T'HH:mm" : 'yyyy-MM-dd';
@@ -1903,6 +1924,7 @@ function rows_(sheet) {
     }
     return [h,v];
   })));
+  if(key)legacyRowsCache_.set(key,JSON.parse(JSON.stringify(parsed)));return parsed;
 }
 function revision_(rows) {
   return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify(rows)));
@@ -2215,7 +2237,7 @@ const PRIVATE_TABLES = {
 };
 function privateBook_(){authorize_();return SpreadsheetApp.openById(MANAGEMENT_BOOK);}
 function privateSheet_(name){if(!PRIVATE_TABLES[name])throw new Error('Table privée inconnue');let sheet=privateBook_().getSheetByName(name);if(!sheet&&['PAYROLL_PREFERENCES','CONTRACT_DRAFTS'].includes(name)){sheet=privateBook_().insertSheet(name);sheet.getRange(1,1,1,PRIVATE_TABLES[name].length).setValues([PRIVATE_TABLES[name]]);sheet.setFrozenRows(1);SpreadsheetApp.flush();}if(!sheet)throw new Error('Gestion privée non installée');const headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];if(JSON.stringify(headers)!==JSON.stringify(PRIVATE_TABLES[name]))throw new Error('Colonnes de gestion modifiées : '+name);return sheet;}
-function privateRows_(name){if(['PAYROLL_PREFERENCES','CONTRACT_DRAFTS'].includes(name)&&!privateBook_().getSheetByName(name))return [];return rows_(privateSheet_(name));}
+function privateRows_(name){if(['PAYROLL_PREFERENCES','CONTRACT_DRAFTS'].includes(name)&&!privateBook_().getSheetByName(name))return [];const rows=rows_(privateSheet_(name));return name==='PAIEMENTS'&&typeof pAppendPortalPayments_==='function'?pAppendPortalPayments_(rows):rows;}
 function privateLoad_(name){const rows=privateRows_(name);return {rows,revision:revision_(rows),headers:PRIVATE_TABLES[name]};}
 function loadManagementTable_(name){authorize_();if(!['REMUNERATIONS','AJUSTEMENTS','PAIEMENTS','DOCUMENTS','ARCHIVES'].includes(name))throw new Error('Table non consultable');return privateLoad_(name);}
 function auditStamp_(){return Utilities.formatDate(new Date(),TZ,"yyyy-MM-dd'T'HH:mm:ss");}
@@ -2232,7 +2254,7 @@ function privateWrite_(name,row,action,before){
   if(response.getResponseCode()>=300)throw new Error('Enregistrement privé impossible ('+response.getResponseCode()+'). Réessayez.');
 }
 function managementSources_(){return {monitors:teamRows_(),weekly:rows_(table_('HORAIRES')),presences:rows_(table_('PRESENCES')),exceptions:rows_(table_('EXCEPTIONS')),rates:privateRows_('REMUNERATIONS'),adjustments:privateRows_('AJUSTEMENTS'),payments:privateRows_('PAIEMENTS')};}
-// Adapté au portail lors du build. Les déclarations ne changent pas le calcul v2.
+// Les montants des mois migrés proviennent des prestations validées du portail.
 function managementDeclarations_(month){return pRows_('TIMESHEETS').filter(row=>row.month===month);}
 function payrollPreference_(mid,rows){const matches=(rows||privateRows_('PAYROLL_PREFERENCES')).filter(r=>r.MoniteurID===mid);if(matches.length>1)throw new Error('Plusieurs préférences de paiement pour ce moniteur.');const row=matches[0]||null;return {standby:row?payTrue_(row.Standby):false,revision:revision_(row),row};}
 function setPayrollStandby_(mid,standby,revision){
@@ -2260,7 +2282,7 @@ function payrollReport_(month){
     if(saved.length){const frozen=JSON.parse(saved[0].DonneesJSON);result.rows[i]={...frozen,paid:r.paid,balance:frozen.due-r.paid,closed:true,closedAt:saved[0].ValideLe,closureId:saved[0].ClotureID};}
     const preference=payrollPreference_(r.id,preferences),activity=payrollActivity_(result.rows[i],source,month,sessions,declarations);Object.assign(result.rows[i],activity,{standby:preference.standby,standbyRevision:preference.revision,effectiveStandby:preference.standby&&!activity.actionable});
   }
-  return result;
+  return typeof pProjectSettlements_==='function'?pProjectSettlements_(result):result;
 }
 function loadMonitorDossier_(mid,month){
   authorize_();payMonth_(month);const team=loadTeam_(),person=team.rows.find(r=>r.MoniteurID===mid);if(!person)throw new Error('Moniteur introuvable');
@@ -2280,6 +2302,7 @@ function saveManagementRow_(name,payload,revision){
     const all=privateRows_(name);if(revision_(all)!==revision)throw new Error('Le tableau a changé. Recharge-le.');
     const key=PRIVATE_TABLES[name][0],before=all.find(r=>r[key]===payload[key]);if(payload[key]&&!before)throw new Error('Élément introuvable');
     let row=Object.fromEntries(PRIVATE_TABLES[name].map(h=>[h,payload[h]??before?.[h]??'']));row[key]=before?before[key]:Utilities.getUuid();requireMonitor_(row.MoniteurID);
+    if(typeof pGuardSettlementLegacy_==='function')pGuardSettlementLegacy_(name,row,before);
     if(before&&row.MoniteurID!==before.MoniteurID)throw new Error('Le moniteur d’une écriture existante ne peut pas être changé.');
     if(name==='REMUNERATIONS'){
       payMonth_(row.Mois);if(hasClosure_(row.MoniteurID,row.Mois)||before&&hasClosure_(before.MoniteurID,before.Mois))throw new Error('Mois clôturé : rouvrir avant modification.');
@@ -2306,7 +2329,7 @@ function saveManagementRow_(name,payload,revision){
 }
 function closePayroll_(month,mid,revision){
   authorize_();const lock=LockService.getScriptLock();lock.waitLock(10000);
-  try{payMonth_(month);if(month>=Utilities.formatDate(new Date(),TZ,'yyyy-MM'))throw new Error('Attends la fin du mois pour valider les heures réellement prestées.');
+  try{payMonth_(month);if(typeof pSettlementCovered_==='function'&&(pSettlementCovered_(month)||pFindSheet_(month,mid)?.settlementId))throw Error('Utilisez Heures et paiements pour confirmer ce mois.');if(month>=Utilities.formatDate(new Date(),TZ,'yyyy-MM'))throw new Error('Attends la fin du mois pour valider les heures réellement prestées.');
     const source=managementSources_();if(revision_(source)!==revision)throw new Error('Le décompte a changé. Actualise avant validation.');if(hasClosure_(mid,month))throw new Error('Décompte déjà clôturé');
     const report=calculatePayroll_(source,month).rows.find(r=>r.id===mid);if(!report||report.due===null||report.actual<0)throw new Error('Complète le tarif, les cotisations et les heures avant validation.');
     const row={ClotureID:Utilities.getUuid(),MoniteurID:mid,Mois:month,DonneesJSON:JSON.stringify(report),SourceRevision:revision,ValideLe:auditStamp_(),ValidePar:authorize_(),Active:true,ReouvertureMotif:''};privateWrite_('CLOTURES',row,'CLOTURER');return payrollReport_(month);
@@ -2529,6 +2552,7 @@ function saveSport_(name,p,revision){
   if(row.Active&&row.Statut!=='ANNULE'){if(!payTrue_(s.Active)||!payTrue_(kid.Actif))throw new Error('Séance ou enfant archivé.');if(all.some(r=>r.InscriptionID!==id&&r.SeanceID===row.SeanceID&&r.EnfantID===row.EnfantID&&payTrue_(r.Active)&&r.Statut!=='ANNULE'))throw new Error('Cet enfant est déjà inscrit.');const n=all.filter(r=>r.InscriptionID!==id&&r.SeanceID===row.SeanceID&&payTrue_(r.Active)&&r.Statut!=='ANNULE').length;if(n>=Number(s.Capacite))throw new Error('Cette séance est complète.');}
  }
  if(name==='SUIVI_MENSUEL'){
+  if(typeof pSettlementCovered_==='function'&&pSettlementCovered_(row.Mois))throw Error('Le statut de la fiche est synchronisé avec Heures et paiements.');
   requireMonitor_(row.MoniteurID);payMonth_(row.Mois);if(!['ATTENDUE','RECUE','VALIDEE','NON_REQUISE'].includes(row.StatutFiche))throw new Error('Statut de fiche incorrect.');if(all.some(r=>r.SuiviID!==id&&r.MoniteurID===row.MoniteurID&&r.Mois===row.Mois))throw new Error('Un suivi existe déjà pour ce mois.');
   if(row.DateLimite)payDate_(row.DateLimite);if(row.DateReception){payDate_(row.DateReception);if(row.DateReception>Utilities.formatDate(new Date(),TZ,'yyyy-MM-dd'))throw new Error('Réception future.');}if(['RECUE','VALIDEE'].includes(row.StatutFiche)&&!row.DateReception)throw new Error('Date de réception requise.');
   if(row.DocumentID&&!privateRows_('DOCUMENTS').some(d=>d.DocumentID===row.DocumentID&&d.MoniteurID===row.MoniteurID))throw new Error('Document de ce moniteur introuvable.');
@@ -2538,7 +2562,7 @@ function saveSport_(name,p,revision){
 }
 function monthlyFollowup_(month){
  authorize_();payMonth_(month);const rows=sportRows_('SUIVI_MENSUEL'),docs=loadContracts_(),today=Utilities.formatDate(new Date(),TZ,'yyyy-MM-dd');const next=new Date(month+'-01T00:00Z');next.setUTCMonth(next.getUTCMonth()+1);next.setUTCDate(-1);const deadline=next.toISOString().slice(0,10);
- return {month,revision:revision_(rows),rows:teamRows_().filter(m=>payTrue_(m.Actif)).map(m=>{const follow=rows.find(r=>r.MoniteurID===m.MoniteurID&&r.Mois===month)||{MoniteurID:m.MoniteurID,Mois:month,StatutFiche:'ATTENDUE',DateLimite:deadline};
+ return {month,revision:revision_(rows),rows:teamRows_().filter(m=>payTrue_(m.Actif)||typeof pSettlementCovered_==='function'&&pSettlementCovered_(month)).map(m=>{const follow=rows.find(r=>r.MoniteurID===m.MoniteurID&&r.Mois===month)||{MoniteurID:m.MoniteurID,Mois:month,StatutFiche:'ATTENDUE',DateLimite:deadline};
  const contracts=docs.rows.filter(d=>d.MoniteurID===m.MoniteurID&&payTrue_(d.Active)&&(!d.DateFin||d.DateFin>=month+'-01')&&(!docs.signatureStates[d.DocumentID]?.startDate||docs.signatureStates[d.DocumentID].startDate<=month+'-31'));
  const pending=contracts.filter(d=>docs.signatureStates[d.DocumentID]?.status!=='SIGNE');
  return {...follow,name:[m.Prenom,m.Nom].join(' '),contractState:!contracts.length?'MANQUANT':pending.length?'A_SIGNER':'SIGNE',late:follow.StatutFiche==='ATTENDUE'&&(follow.DateLimite||deadline)<today,contracts:contracts.length,pending:pending.length};})};
@@ -2588,14 +2612,22 @@ function employerSignature_(){return '';}
 
 
 // ===== Main.gs =====
-function doGet(){const html=HtmlService.createHtmlOutputFromFile('Index').getContent(),correction=HtmlService.createHtmlOutputFromFile('DirectorCorrectionUi').getContent();return HtmlService.createHtmlOutput(html.replace(/<\/body>/i,correction+'</body>')).setTitle('AtoutSport — Gestion administrative').addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover');}
+function doGet(){const html=HtmlService.createHtmlOutputFromFile('Index').getContent(),correction=HtmlService.createHtmlOutputFromFile('DirectorCorrectionUi').getContent(),settlement=HtmlService.createHtmlOutputFromFile('SettlementUi').getContent();return HtmlService.createHtmlOutput(html.replace(/<\/body>/i,settlement+correction+'</body>')).setTitle('AtoutSport — Gestion administrative').addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover');}
 function portalRpc(token,action,payload){
  try{
   const routes={bootstrap:pBootstrap_,month:pMonth_,saveDraft:pSaveDraft_,submit:pSubmit_,dashboard:pDashboard_,review:pReview_,recoveries:pRecoveries_,saveRecovery:pSaveRecovery_,assignRecovery:pAssignRecovery_,documents:pDocuments_,uploadDocument:pUploadDocument_,downloadDocument:pDownloadDocument_,reviewDocument:pReviewDocument_,users:pUsers_,inviteUser:pInviteUser_,changeUser:pChangeUser_,diagnostic:pDiagnostic_,mailLog:pMailLog_,retryMail:pRetryMail_,legacyUi:pLegacyUi_,legacy:pLegacy_};
+  if(typeof pSettlementPreview_==='function'){routes.settlementPreview=pSettlementPreview_;routes.confirmSettlement=pConfirmSettlement_;routes.retrySettlementPdf=pRetrySettlementPdf_;routes.settlementRequestStatus=pSettlementRequestStatus_;}
   routes.getIdentity=pGetIdentity_;routes.revealIdentity=pRevealIdentity_;routes.submitIdentity=pSubmitIdentity_;routes.reviewIdentity=pReviewIdentity_;
   routes.getProfile=pGetProfile_;routes.saveProfile=pSaveProfile_;routes.requestProfileEmail=pRequestProfileEmail_;
   if(!['activate','completeProfileEmail'].includes(action)&&!Object.prototype.hasOwnProperty.call(routes,action))throw Error('Action inconnue.');
   const identity=pVerifiedIdentity_(token),p=payload&&typeof payload==='object'&&!Array.isArray(payload)?payload:{};
+  // Les vues pures ne bloquent pas les autres lecteurs. Aucun fichier ni compte n’y est modifié.
+  if(['month','dashboard','settlementPreview'].includes(action)&&typeof pResetReadCaches_==='function'){
+   pResetReadCaches_();const actor=pActor_(identity),data=routes[action](actor,p);
+   pResetReadCaches_();const current=pActor_(identity);
+   if(JSON.stringify(actor)!==JSON.stringify(current))throw Error('Vos droits ont changé. Rechargez votre espace.');
+   return {ok:true,data};
+  }
   // Vérifier à nouveau l'état du compte sous verrou : une révocation interdit aussi les appels d'une session déjà ouverte.
   const data=pWithLock_(()=>{
    if(action==='activate')return pActivate_(identity,p);
@@ -2606,10 +2638,10 @@ function portalRpc(token,action,payload){
   return {ok:true,data};
  }catch(error){return {ok:false,error:error.message||'Opération impossible. Réessayez.'};}
 }
-function pBootstrap_(actor,p){return {actor,today:pToday_(),month:/^20\d\d-(0[1-9]|1[0-2])$/.test(p.month||'')?p.month:pToday_().slice(0,7),team:pTeam_(),people:pPeople_(),notificationsEnabled:pProperties_().getProperty('APP_EMAIL_ENABLED')==='true'};}
+function pBootstrap_(actor,p){return {actor,today:pToday_(),month:/^20\d\d-(0[1-9]|1[0-2])$/.test(p.month||'')?p.month:pToday_().slice(0,7),team:pTeam_(),people:pPeople_(),notificationsEnabled:pProperties_().getProperty('APP_EMAIL_ENABLED')==='true',settlements:{ready:typeof pSettlementReady_==='function'&&pSettlementReady_(),covered:typeof pSettlementCovered_==='function'&&pSettlementCovered_('2099-12'),enabled:pProperties_().getProperty('SETTLEMENT_ENABLED')==='true',from:pProperties_().getProperty('SETTLEMENT_START_MONTH')||pProperties_().getProperty('SETTLEMENT_FROM_MONTH')||''}};}
 function pDiagnostic_(actor){
  if(!['DIRECTOR','TECHNICAL'].includes(actor.role))throw Error('Accès technique réservé.');
- const out=pRows_('OUTBOX');return {configured:getPortalConfig().configured,notificationsEnabled:pProperties_().getProperty('APP_EMAIL_ENABLED')==='true',pending:out.filter(x=>x.status==='PENDING').length,failed:out.filter(x=>x.status==='FAILED'||x.status==='UNKNOWN').length,sourceCheckedAt:pNow_(),poolMonitors:pTeam_().length,version:'3.4.0'};
+ const out=pRows_('OUTBOX');return {configured:getPortalConfig().configured,notificationsEnabled:pProperties_().getProperty('APP_EMAIL_ENABLED')==='true',pending:out.filter(x=>x.status==='PENDING').length,failed:out.filter(x=>x.status==='FAILED'||x.status==='UNKNOWN').length,sourceCheckedAt:pNow_(),poolMonitors:pTeam_().length,version:'3.6.0-candidate'};
 }
 
 
@@ -2634,7 +2666,7 @@ function pCorrectSheetByDirector_(actor, payload) {
   const corrected = pNormalizeSheetLines_(payload.lines, before.month, before.monitorId, context);
   const declarationNote = pTextValue_(payload.declarationNote === undefined ? before.declarationNote : payload.declarationNote, 2000, 'Explication des changements');
   const previous = pNormalizeSheetLines_(before.lines, before.month, before.monitorId, context);
-  if (JSON.stringify(previous) === JSON.stringify(corrected) && declarationNote === (before.declarationNote || '')) {
+  if (JSON.stringify(previous) === JSON.stringify(corrected) && declarationNote === (before.declarationNote || '') && !(before.status === 'RETURNED' && before.settlementId)) {
     throw Error('Aucune modification de la fiche à enregistrer.');
   }
   // Le motif de la direction peut justifier les écarts sans modifier le texte initial du moniteur.
@@ -2652,4 +2684,241 @@ function pCorrectSheetByDirector_(actor, payload) {
   // pCommit_ conserve atomiquement la version précédente dans HISTORY et l'auteur dans AUDIT.
   pCommit_([{table: 'TIMESHEETS', record}], actor, 'CORRIGER_FICHE_DIRECTION');
   return pViewMonth_(actor, before.month, before.monitorId);
+}
+
+
+// ===== Settlements.gs =====
+/* Registre financier canonique : une confirmation, un commit, des documents repris séparément. */
+function pSettlementReady_(){return pProperties_().getProperty('SETTLEMENT_SCHEMA')==='1';}
+function pSettlementCovered_(month){const props=pProperties_(),from=props.getProperty('SETTLEMENT_START_MONTH')||props.getProperty('SETTLEMENT_FROM_MONTH');return (props.getProperty('SETTLEMENT_ENABLED')==='true'||props.getProperty('SETTLEMENT_ACTIVATED')==='true')&&pSettlementReady_()&&/^20\d\d-(0[1-9]|1[0-2])$/.test(from||'')&&month>=from;}
+function pSettlementEnabled_(month){return pSettlementCovered_(month)&&pProperties_().getProperty('SETTLEMENT_ENABLED')==='true';}
+function pSettlementRows_(){return pSettlementReady_()?pRows_('SETTLEMENTS'):[];}
+function pPortalPayments_(){return pSettlementReady_()?pRows_('PAYMENTS'):[];}
+function pAppendPortalPayments_(legacy){
+ const settlements=pSettlementRows_(),rows=(legacy||[]).slice(),ids=new Set(rows.map(r=>String(r.PaiementID||'')));
+ for(const p of pPortalPayments_()){
+  if(p.status!=='RECORDED'||!Number.isSafeInteger(p.amountCents)||p.amountCents<=0)throw Error('Écriture de paiement incohérente. Rapprochement nécessaire.');
+  const confirmation=settlements.find(s=>s.id===p.settlementId);
+  if(!confirmation||confirmation.amountCents!==p.amountCents||confirmation.monitorId!==p.monitorId||confirmation.month!==p.month)throw Error('Paiement sans confirmation correspondante. Rapprochement nécessaire.');
+  if(ids.has(p.id))throw Error('Paiement du portail également présent dans l’ancien registre. Ne pas le compter deux fois.');
+  ids.add(p.id);rows.push({PaiementID:p.id,MoniteurID:p.monitorId,Mois:p.month,Date:p.date,Montant:p.amountCents/100,Mode:p.mode,Reference:p.reference,Note:'Paiement confirmé dans le portail',Active:true,readOnly:true,settlementId:p.settlementId});
+ }
+ return rows;
+}
+function pSettlementHistory_(monitorId,month){return pSettlementRows_().filter(s=>s.monitorId===monitorId&&s.month===month).sort((a,b)=>a.sheetRevision-b.sheetRevision);}
+function pSettlementRecipients_(monitorId){
+ const users=pRows_('USERS').filter(u=>u.active===true&&!u.deleted&&u.uid&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.email||''));
+ const monitor=users.filter(u=>u.monitorId===monitorId),email=pDirectorEmail_();
+ const directors=users.filter(u=>u.role==='DIRECTOR'&&u.email.toLowerCase()===email.toLowerCase());
+ if(monitor.length!==1||directors.length!==1)throw Error('Vérifiez les comptes activés du moniteur et de la direction avant confirmation : les deux doivent recevoir le relevé.');
+ return [{userId:monitor[0].id,audience:'MONITOR'},{userId:directors[0].id,audience:'DIRECTOR'}].filter((r,i,a)=>a.findIndex(x=>x.userId===r.userId)===i);
+}
+function pSettlementCalculation_(sheet){
+ if(sheet.status==='APPROVED'&&(!sheet.financeSnapshot||!sheet.validationSummary))throw Error('Fiche validée sans instantané complet : rouvrez-la et vérifiez ses heures et son tarif.');
+ const context=pSheetContext_(sheet,sheet.month,sheet.monitorId);
+ const summary=sheet.status==='APPROVED'&&sheet.validationSummary?sheet.validationSummary:pSummarize_(sheet.lines,context.expected,pRows_('RECOVERIES'),pRows_('TIMESHEETS'),sheet.id,sheet.monitorId,context.sourceMode);
+ const current=pFinanceSource_(sheet.month,sheet.monitorId);
+ const source=sheet.status==='APPROVED'&&sheet.financeSnapshot?{...sheet.financeSnapshot,paidCents:current.paidCents}:current;
+ const finance=pCalculateFinance_(summary,source);
+ const payments=pAppendPortalPayments_(pSourceRows_('ADMIN_BOOK_ID','PAIEMENTS',['MoniteurID','Mois','Montant','Active'])).filter(p=>String(p.MoniteurID)===sheet.monitorId&&p.Mois===sheet.month&&pSourceTrue_(p.Active));
+ return {summary,source,finance,quote:pHash_({sheetId:sheet.id,revision:sheet.revision,summary,source,payments})};
+}
+function pSettlementPreview_(actor,payload){
+ if(!pReviewer_(actor))throw Error('Accès réservé aux responsables.');
+ const sheet=pReadSheet_(actor,payload.sheetId),view=pViewMonth_(actor,sheet.month,sheet.monitorId);
+ const calculated=pSettlementCalculation_(sheet),history=pSettlementHistory_(sheet.monitorId,sheet.month),latest=history[history.length-1];
+ const blocking=[];
+ if(!pSettlementEnabled_(sheet.month))blocking.push('Le nouveau parcours n’est pas activé pour ce mois.');
+ if(!['SUBMITTED','APPROVED'].includes(sheet.status))blocking.push('La fiche doit être envoyée ou corrigée par la direction.');
+ if(sheet.month>=pToday_().slice(0,7))blocking.push('La confirmation finale attend la fin du mois.');
+ if(!Number.isSafeInteger(calculated.finance.dueCents)||!Number.isSafeInteger(calculated.finance.employerCostCents))blocking.push('Complétez le tarif, les retenues et les charges.');
+ if(calculated.finance.balanceCents<0)blocking.push('Un trop-perçu doit être régularisé ; aucun nouveau paiement ne peut être confirmé.');
+ if(latest&&latest.sheetRevision===sheet.revision&&calculated.finance.balanceCents===0)blocking.push('Cette version est déjà confirmée et soldée.');
+ try{pSettlementRecipients_(sheet.monitorId);pSettlementNoClosure_(sheet);}catch(e){blocking.push(e.message);}
+ return {view,requiresReason:sheet.status==='SUBMITTED'&&(calculated.summary.hasPlanningBaseline&&calculated.summary.byDate.some(d=>d.differenceMinutes!==0)||Number(calculated.source.adjustmentsCount||0)>0),finance:calculated.finance,quote:calculated.quote,blocking,canConfirm:actor.role==='DIRECTOR'&&!blocking.length,history:history.map(s=>pSettlementPublic_(s))};
+}
+function pSettlementPublic_(record){
+ const job=pGet_('PDFJOBS',record.jobId),mails=pRows_('OUTBOX').filter(m=>m.settlementId===record.id);
+ return {id:record.id,sheetId:record.sheetId,sheetRevision:record.sheetRevision,month:record.month,confirmedAt:record.confirmedAt,amountCents:record.amountCents,finance:record.finance,paymentDate:record.paymentDate,paymentMode:record.paymentMode,documentId:job&&job.status==='DONE'?job.documentId:'',pdfStatus:job?job.status:'MISSING',jobRevision:job?job.revision:0,mailStatus:mails.map(m=>({id:m.id,audience:m.audience,status:m.status,revision:m.revision}))};
+}
+function pSettlementNoClosure_(sheet){
+ if(pSourceRows_('ADMIN_BOOK_ID','CLOTURES',['MoniteurID','Mois','Active']).some(c=>String(c.MoniteurID)===sheet.monitorId&&c.Mois===sheet.month&&pSourceTrue_(c.Active)))throw Error('Une clôture historique existe : rapprochez et rouvrez ce décompte avant confirmation.');
+}
+function pConfirmSettlement_(actor,payload){
+ pRequireDirector_(actor);if(actor.active!==true)throw Error('Compte de direction inactif.');
+ const requestId=String(payload.requestId||'');if(!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))throw Error('Identifiant de confirmation invalide.');
+ const request={sheetId:String(payload.sheetId||''),revision:payload.revision,quote:String(payload.quote||''),amountCents:payload.amountCents,date:String(payload.date||''),mode:String(payload.mode||''),reference:pTextValue_(payload.reference,180,'Référence'),comment:pTextValue_(payload.comment,2000,'Motif'),paidConfirmed:payload.paidConfirmed===true};
+ const fingerprint=pHash_(request),id='settle:'+pHash_([actor.id,requestId]);
+ const previous=pSettlementReady_()?pGet_('SETTLEMENTS',id):null;
+ if(previous){if(previous.fingerprint!==fingerprint)throw Error('Cette référence de confirmation a déjà servi pour un autre contenu.');return pSettlementPublic_(previous);}
+ const before=pReadSheet_(actor,request.sheetId);pCheckRevision_(before,request.revision);
+ if(!pSettlementEnabled_(before.month))throw Error('Le parcours heures et paiement n’est pas activé pour ce mois.');
+ if(!['SUBMITTED','APPROVED'].includes(before.status))throw Error('La fiche doit être envoyée avant confirmation.');
+ if(before.month>=pToday_().slice(0,7))throw Error('La confirmation finale est possible après la fin du mois.');
+ if(!request.paidConfirmed)throw Error('Confirmez que le paiement a déjà été effectué.');
+ pDateValue_(request.date);if(request.date>pToday_())throw Error('Un paiement effectué ne peut pas avoir une date future.');
+ if(!['VIREMENT','ESPECES','AUTRE'].includes(request.mode))throw Error('Choisissez le mode de paiement.');
+ pSettlementNoClosure_(before);
+ const calc=pSettlementCalculation_(before),finance=calc.finance;
+ if(!request.quote||request.quote!==calc.quote)throw Error('Les heures, le tarif ou les paiements ont changé. Actualisez le montant avant confirmation.');
+ if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw Error('Le tarif, les retenues et les charges doivent être complets.');
+ if(!Number.isSafeInteger(request.amountCents)||request.amountCents<0||request.amountCents>finance.balanceCents)throw Error('Le paiement doit correspondre au solde ou à un montant partiel positif. Aucun trop-perçu ne peut être ajouté.');
+ if(finance.balanceCents>0&&request.amountCents===0)throw Error('Un paiement partiel doit être supérieur à zéro.');
+ const history=pSettlementHistory_(before.monitorId,before.month),last=history[history.length-1];
+ if(last&&last.sheetRevision===before.revision&&finance.balanceCents===0)throw Error('Cette version est déjà confirmée et soldée.');
+ const recipients=pSettlementRecipients_(before.monitorId),at=pNow_();
+ const approved=before.status==='SUBMITTED'?pApprovalRecord_(actor,before,request.comment):{...before,revision:before.revision+1,updatedAt:at,updatedBy:actor.id};
+ const after={...finance,paidCents:finance.paidCents+request.amountCents,balanceCents:finance.balanceCents-request.amountCents};
+ const jobId='pdf:'+pHash_(id),documentId='doc:'+pHash_(id),paymentId='payment:'+pHash_(id);
+ const record={id,revision:1,fingerprint,requestId,actorId:actor.id,monitorId:before.monitorId,month:before.month,sheetId:before.id,sheetRevision:approved.revision,confirmedAt:at,amountCents:request.amountCents,paymentDate:request.date,paymentMode:request.mode,reference:request.reference,comment:request.comment,finance:after,jobId,
+  snapshot:{name:pPeople_().find(p=>p.id===before.monitorId).name,lines:approved.lines,summary:approved.validationSummary,rate:approved.financeSnapshot.rate,deductionPct:approved.financeSnapshot.deductionPct,chargePct:approved.financeSnapshot.chargePct}};
+ const changes=[{table:'TIMESHEETS',record:{...approved,settlementId:id}},{table:'SETTLEMENTS',record},{table:'PDFJOBS',record:{id:jobId,revision:1,settlementId:id,documentId,status:'PENDING',attempts:0,recipients,createdAt:at}}];
+ if(request.amountCents>0)changes.push({table:'PAYMENTS',record:{id:paymentId,revision:1,settlementId:id,monitorId:before.monitorId,month:before.month,amountCents:request.amountCents,date:request.date,mode:request.mode,reference:request.reference,status:'RECORDED',recordedAt:at,recordedBy:actor.id}});
+ try{pCommit_(changes,actor,'CONFIRMER_HEURES_ET_PAIEMENT');}
+ catch(e){const committed=pGetFresh_('SETTLEMENTS',id);if(committed&&committed.fingerprint===fingerprint)return pSettlementPublic_(committed);throw Error('Confirmation non déterminée. Réessayez la même demande pour retrouver son résultat, sans créer un autre paiement.');}
+ return pSettlementPublic_(record);
+}
+function pProjectSettlements_(result){
+ if(!pSettlementReady_())return result;
+ const sheets=pRows_('TIMESHEETS').filter(s=>s.month===result.month);
+ result.rows=result.rows.map(row=>{
+  const sheet=sheets.find(s=>s.monitorId===row.id);
+  if(row.closed||!pSettlementCovered_(result.month)&&!(sheet&&sheet.settlementId))return row;
+  if(!sheet||sheet.status!=='APPROVED')return {...row,settlementManaged:true,gross:null,deduction:null,charge:null,due:null,cost:null,balance:null,provisional:true,calculationSource:'Prestations à valider',warnings:[...(row.warnings||[]),'Montant définitif après confirmation des prestations.']};
+  if(!sheet.financeSnapshot||!sheet.validationSummary)throw Error('La fiche validée possède un instantané incomplet. Rapprochement nécessaire.');
+  const f=pCalculateFinance_(sheet.validationSummary,{...sheet.financeSnapshot,paidCents:row.paid});
+  return {...row,settlementManaged:true,actual:sheet.validationSummary.payableMinutes,rate:f.rate,gross:f.grossCents,deduction:f.grossCents-f.dueCents,charge:f.employerCostCents-f.grossCents,due:f.dueCents,cost:f.employerCostCents,balance:f.balanceCents,provisional:false,calculationSource:'Prestations validées',warnings:f.warnings,details:sheet.validationSummary.byDate.map(d=>({...d,actual:d.payableMinutes,planned:d.expectedMinutes||0,changed:d.payableMinutes-(d.expectedMinutes||0),absent:0,replacement:0,adjustment:0,note:'Prestations validées'}))};
+ });
+ result.revision=pHash_([result.revision,sheets.map(s=>[s.id,s.revision])]);
+ if(result.totals)for(const key of Object.keys(result.totals))if(result.rows.some(r=>Object.prototype.hasOwnProperty.call(r,key)))result.totals[key]=result.rows.some(r=>r[key]===null)?null:result.rows.reduce((n,r)=>n+(typeof r[key]==='number'?r[key]:0),0);
+ return result;
+}
+function pGuardSettlementLegacy_(name,row,before){
+ if(!pSettlementReady_())return;
+ for(const r of [row,before].filter(Boolean)){
+  const month=name==='AJUSTEMENTS'?String(r.Date||'').slice(0,7):r.Mois;
+  const sheet=pFindSheet_(month,r.MoniteurID);
+  if(name==='PAIEMENTS'&&(pSettlementCovered_(month)||String(r.PaiementID||'').startsWith('payment:')||sheet&&sheet.settlementId))throw Error('Enregistrez ce paiement sur la page Heures et paiements. Le montant sera reporté automatiquement.');
+  if(['REMUNERATIONS','AJUSTEMENTS'].includes(name)&&sheet&&sheet.status==='APPROVED'&&(pSettlementCovered_(month)||sheet.settlementId))throw Error('La fiche est validée. Rouvrez-la avec un motif avant de modifier sa base financière.');
+ }
+}
+function INSTALL_SETTLEMENTS_(){
+ pRequireInstaller_();return pWithLock_(()=>{
+  const book=pBook_();for(const name of ['SETTLEMENTS','PAYMENTS','PDFJOBS'])pEnsureTable_(book,name,['ID','JSON']);
+  SpreadsheetApp.flush();pProperties_().setProperty('SETTLEMENT_SCHEMA','1');
+  if(!pProperties_().getProperty('SETTLEMENT_ENABLED'))pProperties_().setProperty('SETTLEMENT_ENABLED','false');
+  if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='pSettlementWorker_'))ScriptApp.newTrigger('pSettlementWorker_').timeBased().everyMinutes(5).create();
+  return {installed:true,enabled:pProperties_().getProperty('SETTLEMENT_ENABLED')==='true'};
+ });
+}
+function ENABLE_SETTLEMENTS_(){
+ pRequireInstaller_();return pWithLock_(()=>{
+  if(!pSettlementReady_())throw Error('Exécutez INSTALL_SETTLEMENTS_ au préalable.');
+  const from=pMonthValue_(pProperties_().getProperty('SETTLEMENT_FROM_MONTH'));
+  for(const name of ['SETTLEMENTS','PAYMENTS','PDFJOBS'])pRows_(name);
+  pDocPrivateFolder_();pDirectorEmail_();
+  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')throw Error('Activez les notifications pour envoyer les relevés.');
+  const handlers=ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction());
+  if(!['pSettlementWorker_','pDeliverMail_'].every(h=>handlers.includes(h)))throw Error('Installez les traitements des PDF et courriels avant activation.');
+  const previous=pProperties_().getProperty('SETTLEMENT_START_MONTH');if(previous&&previous!==from)throw Error('La période déjà migrée ne peut pas être déplacée.');
+  pProperties_().setProperty('SETTLEMENT_START_MONTH',from);pProperties_().setProperty('SETTLEMENT_ACTIVATED','true');
+  pProperties_().setProperty('SETTLEMENT_ENABLED','true');return {enabled:true,from};
+ });
+}
+
+function pProjectMonthlyFollowup_(actor,result){
+ if(!pSettlementCovered_(result.month))return result;
+ const dashboard=pDashboard_(actor,{month:result.month});
+ const sheets=pRows_('TIMESHEETS');
+ const rows=dashboard.rows.map(r=>{
+  const previous=result.rows.find(f=>f.MoniteurID===r.monitorId)||{},sheet=sheets.find(s=>s.id===r.sheetId);
+  return {...previous,MoniteurID:r.monitorId,Mois:result.month,name:r.name,StatutFiche:r.status==='APPROVED'?'VALIDEE':r.status==='SUBMITTED'?'RECUE':'ATTENDUE',portalStatus:r.status,readOnly:true,DateLimite:dashboard.deadline,DateReception:sheet&&sheet.submittedAt?sheet.submittedAt.slice(0,10):'',late:r.late};
+ });
+ return {...result,rows,revision:pHash_([result.revision,rows]),source:'PORTAL'};
+}
+
+function pSettlementRequestStatus_(actor,payload){
+ pRequireDirector_(actor);if(actor.active!==true)throw Error('Compte inactif.');
+ const requestId=String(payload.requestId||'');if(!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId))throw Error('Référence incorrecte.');
+ const record=pSettlementReady_()?pGet_('SETTLEMENTS','settle:'+pHash_([actor.id,requestId])):null;
+ return {confirmed:!!record,record:record?pSettlementPublic_(record):null};
+}
+
+
+// ===== SettlementDocuments.gs =====
+/* PDF et courriers : reprenables sans réécrire les heures ou les paiements. */
+function pSettlementHtml_(s){
+ const e=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const euros=n=>(n/100).toFixed(2).replace('.',',')+' €',hours=n=>Math.floor(n/60)+' h '+String(n%60).padStart(2,'0');
+ const f=s.finance,v=s.snapshot;
+ return '<!doctype html><html lang="fr"><head><meta charset="utf-8"><style>body{font:11px Arial,sans-serif;color:#173e48;margin:35px}h1{font-size:23px}h2{font-size:15px;margin-top:24px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #dce5e3}th{background:#edf5f2}small{color:#5d7379}.total{font-weight:bold;font-size:14px}</style></head><body><small>ATOUTSPORT · '+e(s.month)+' · Version '+e(s.sheetRevision)+'</small><h1>Décompte des prestations et du paiement</h1><h2>'+e(v.name)+'</h2><p>Confirmé le '+e(s.confirmedAt.slice(0,10))+' · Référence '+e(s.id)+'</p><table><tr><th>Élément</th><th>Valeur</th></tr>'+[
+  ['Heures retenues',hours(v.summary.workedMinutes)],['Heures déjà rémunérées en récupération',hours(v.summary.alreadyPaidMinutes)],['Heures rémunérables',hours(v.summary.payableMinutes)],['Tarif horaire',euros(Math.round(v.rate*100))],['Montant brut',euros(f.grossCents)],['Retenue ('+v.deductionPct+' %)',euros(f.grossCents-f.dueCents)],['Net du décompte',euros(f.dueCents)],['Paiement enregistré par cette confirmation',euros(s.amountCents)],['Total des paiements enregistrés',euros(f.paidCents)],['Solde',euros(f.balanceCents)]
+ ].map(r=>'<tr><td>'+e(r[0])+'</td><td>'+e(r[1])+'</td></tr>').join('')+'</table><p>Date du paiement : '+e(s.paymentDate)+' · Mode : '+e(s.paymentMode)+' · Référence : '+e(s.reference||'—')+'</p>'+(s.comment?'<p>Motif / rapprochement : '+e(s.comment)+'</p>':'')+'<h2>Détail des prestations retenues</h2><table><tr><th>Date</th><th>Plage</th><th>Type</th><th>Activité</th></tr>'+v.lines.map(l=>'<tr><td>'+e(l.date)+'</td><td>'+e(l.start)+'–'+e(l.end)+(l.breakMinutes?' · pause '+e(l.breakMinutes)+' min':'')+'</td><td>'+e(l.type)+'</td><td>'+e(l.activity)+'</td></tr>').join('')+'</table><p><small>Ce relevé atteste les informations enregistrées par la direction. Le paiement a été déclaré comme déjà effectué ; aucun virement n’est déclenché par le portail. Ce document ne remplace pas un bulletin de paie officiel. Les versions antérieures restent conservées.</small></p></body></html>';
+}
+function pSettlementMailAllowed_(message){
+ const doc=pGet_('DOCUMENTS',message.documentId),user=pGet_('USERS',message.userId),settlement=pGet_('SETTLEMENTS',message.settlementId);
+ const job=settlement&&pGet_('PDFJOBS',settlement.jobId);
+ if(!doc||doc.status!=='AVAILABLE'||!doc.generated||doc.visibility!=='PRIVATE'||!settlement||doc.settlementId!==settlement.id||doc.monitorId!==settlement.monitorId||message.monitorId!==doc.monitorId||!user||user.active!==true||user.deleted||!user.uid||!job||!job.recipients.some(r=>r.userId===user.id&&r.audience===message.audience))throw Error('Destinataire du relevé non autorisé.');
+ if(message.audience==='DIRECTOR'?user.role!=='DIRECTOR':message.audience!=='MONITOR'||user.monitorId!==doc.monitorId)throw Error('Le rôle ou le moniteur du destinataire a changé.');
+ return doc;
+}
+function pSettlementAttachments_(message){
+ if(message.kind!=='SETTLEMENT')return [];
+ const doc=pSettlementMailAllowed_(message),file=DriveApp.getFileById(doc.fileId);
+ if(file.isTrashed()||file.getSize()>P_DOCUMENT_LIMIT_)throw Error('Relevé indisponible.');
+ const blob=file.getBlob();pDocCheckBytes_(blob.getBytes(),'application/pdf');return [blob.setName(doc.filename)];
+}
+function pProcessSettlementPdf_(){
+ const claimed=pWithLock_(()=>{
+  if(!pSettlementReady_())return null;
+  const now=Date.now(),job=pRows_('PDFJOBS').find(j=>j.status==='PENDING'||j.status==='PROCESSING'&&now-new Date(j.startedAt).getTime()>10*60000);
+  if(!job)return null;
+  if(job.attempts>=3){pCommit_([{table:'PDFJOBS',record:{...job,status:'FAILED',error:'Vérifiez puis relancez le document.',revision:job.revision+1}}],{id:'PDF_SERVICE'},'PDF_A_VERIFIER');return null;}
+  const snapshot=pGet_('SETTLEMENTS',job.settlementId);if(!snapshot)throw Error('Confirmation source introuvable.');
+  const next={...job,status:'PROCESSING',startedAt:pNow_(),lease:pId_(),attempts:job.attempts+1,revision:job.revision+1};
+  pCommit_([{table:'PDFJOBS',record:next}],{id:'PDF_SERVICE'},'PDF_DEBUT');return {job:next,snapshot};
+ });
+ if(!claimed)return {processed:false};
+ const {job,snapshot}=claimed;
+ try{
+  const folder=pDocPrivateFolder_(),filename='AtoutSport-'+snapshot.month+'-'+pHash_(snapshot.id)+'.pdf';
+  const found=folder.getFilesByName(filename),files=[];while(found.hasNext()&&files.length<2)files.push(found.next());
+  if(files.length>1)throw Error('Plusieurs fichiers pour ce relevé. Vérification requise.');
+  let file=files[0];
+  if(!file){const blob=HtmlService.createHtmlOutput(pSettlementHtml_(snapshot)).getAs('application/pdf').setName(filename),bytes=blob.getBytes();if(!bytes.length||bytes.length>P_DOCUMENT_LIMIT_)throw Error('PDF trop volumineux.');pDocCheckBytes_(bytes,'application/pdf');file=folder.createFile(blob);}
+  if(file.isTrashed()||file.getSize()>P_DOCUMENT_LIMIT_)throw Error('PDF indisponible.');pDocCheckBytes_(file.getBlob().getBytes(),'application/pdf');
+  return pWithLock_(()=>{
+   const current=pGet_('PDFJOBS',job.id);if(current.status==='DONE')return {processed:true,alreadyDone:true};
+   if(current.status!=='PROCESSING'||current.lease!==job.lease)return {processed:false,leaseChanged:true};
+   const title='Prestations et paiement — '+snapshot.month+' — version '+snapshot.sheetRevision;
+   const document={id:job.documentId,revision:1,monitorId:snapshot.monitorId,title,category:'REMUNERATION',visibility:'PRIVATE',status:'AVAILABLE',createdAt:snapshot.confirmedAt,publishedAt:pNow_(),fileId:file.getId(),filename,mime:'application/pdf',size:file.getSize(),uploadedBy:'PDF_SERVICE',generated:true,settlementId:snapshot.id,month:snapshot.month,sheetId:snapshot.sheetId,sheetRevision:snapshot.sheetRevision};
+   const changes=[{table:'DOCUMENTS',record:document},{table:'PDFJOBS',record:{...current,status:'DONE',documentId:document.id,completedAt:pNow_(),error:'',revision:current.revision+1}}];
+   for(const recipient of current.recipients){
+    const user=pGet_('USERS',recipient.userId);
+    // Les droits sont contrôlés de nouveau au moment de joindre et d'envoyer le PDF.
+    const mail=pQueueMail_('settlemail:'+pHash_([snapshot.id,recipient.userId]),user&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email||'')?user.email:'unavailable@example.invalid',title,
+     'Le décompte de '+snapshot.snapshot.name+' pour '+snapshot.month+' est joint et conservé dans les documents du moniteur. Il distingue le montant validé et les paiements déjà effectués enregistrés par la direction. Aucun virement n’est déclenché par le portail.',
+     {kind:'SETTLEMENT',userId:recipient.userId,monitorId:snapshot.monitorId,month:snapshot.month});
+    Object.assign(mail.record,{documentId:document.id,settlementId:snapshot.id,audience:recipient.audience});
+    if(!user||user.active!==true||user.deleted||!user.uid||mail.record.to==='unavailable@example.invalid')Object.assign(mail.record,{to:'',status:'CANCELLED',text:'',cancelReason:'Compte du destinataire indisponible.'});
+    changes.push(mail);
+   }
+   pCommit_(changes,{id:'PDF_SERVICE'},'PUBLIER_RELEVE_ET_NOTIFICATIONS');return {processed:true};
+  });
+ }catch(error){
+  return pWithLock_(()=>{
+   const current=pGetFresh_('PDFJOBS',job.id);
+   if(current&&current.status==='DONE')return {processed:true,recovered:true};
+   if(current&&current.lease===job.lease)pCommit_([{table:'PDFJOBS',record:{...current,status:'FAILED',error:'Création non confirmée. Le fichier privé est conservé ; relancer uniquement le document.',revision:current.revision+1}}],{id:'PDF_SERVICE'},'PDF_ECHEC');
+   return {processed:false,failed:true};
+  });
+ }
+}
+function pSettlementWorker_(){const results=[],start=Date.now();while(results.length<3&&Date.now()-start<120000){const r=pProcessSettlementPdf_();results.push(r);if(!r.processed)break;}return {results};}
+function pRetrySettlementPdf_(actor,payload){
+ pRequireDirector_(actor);if(actor.active!==true)throw Error('Compte inactif.');
+ const record=pGet_('SETTLEMENTS',String(payload.id||''));if(!record)throw Error('Confirmation introuvable.');
+ const job=pGet_('PDFJOBS',record.jobId);pCheckRevision_(job,payload.revision);
+ if(job.status!=='FAILED')throw Error('Ce document n’est pas à relancer.');
+ pCommit_([{table:'PDFJOBS',record:{...job,status:'PENDING',attempts:0,error:'',revision:job.revision+1}}],actor,'RELANCER_RELEVE');return pSettlementPublic_(record);
 }
