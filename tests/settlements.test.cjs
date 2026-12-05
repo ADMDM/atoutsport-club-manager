@@ -101,7 +101,7 @@ test('no financial double count if portal ledger was manually copied into old pa
 test('dossier and payroll use approved actual hours, not the old planning total',()=>{
  const h=harness();h.c.pConfirmSettlement_(director,h.request());
  const result=h.c.pProjectSettlements_({month:'2026-10',revision:'old',rows:[{id:'M1',paid:4000,actual:900,gross:30000,due:30000,cost:30000,balance:26000}],totals:{due:30000,paid:4000,balance:26000}});
- assert.equal(result.rows[0].actual,120);assert.equal(result.rows[0].due,4000);assert.equal(result.totals.balance,0);
+ assert.equal(result.rows[0].actual,120);const row=result.rows[0];assert.equal(row.actual,row.planned+row.changed-row.absent+row.replacement+row.adjustment);assert.equal(row.actual,row.details.reduce((n,d)=>n+d.actual,0));assert.equal(result.rows[0].due,4000);assert.equal(result.totals.balance,0);
  h.data.TIMESHEETS[0].status='RETURNED';assert.equal(h.c.pProjectSettlements_(result).rows[0].due,null);
 });
 test('PDF conversion runs outside the financial lock, archives once and queues both recipients',()=>{
