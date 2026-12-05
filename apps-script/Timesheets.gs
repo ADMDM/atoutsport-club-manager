@@ -75,6 +75,7 @@ function pCheckDeclarationReason_(sheet,lines,expected,sourceMode) {
   return {differences,note};
 }
 function pViewMonth_(actor,month,monitorId) {
+  pPrimeTables_(['TIMESHEETS','RECOVERIES']);
   const stored=pFindSheet_(month,monitorId),sheet=stored||{id:monitorId+'__'+month,monitorId,month,status:'DRAFT',revision:0,lines:[],comment:'',declarationNote:'',submittedAt:'',validatedAt:'',expectedSnapshot:null};
   const context=pSheetContext_(stored,month,monitorId),expected=context.expected,sourceMode=context.sourceMode,credits=pRows_('RECOVERIES'),all=pRows_('TIMESHEETS');
   const summary=pSummarize_(sheet.lines,expected,credits,all,sheet.id,monitorId,sourceMode),today=pToday_(),forecast=pForecast_(sheet.lines,today);
@@ -185,7 +186,8 @@ function pReview_(actor,payload) {
     pCheckReplacementConflicts_(before,all);
     const financeSource=pFinanceSource_(before.month,before.monitorId);
     if((Number(financeSource.adjustmentsCount||0)>0||Number(financeSource.adjustmentsMinutes||0)!==0||(financeSource.warnings||[]).some(w=>/corrections manuelles/i.test(w)))&&!comment)throw new Error('Expliquez le rapprochement avec les corrections de l’ancien décompte avant validation.');
-    pCalculateFinance_(summary,financeSource);
+    const finance=pCalculateFinance_(summary,financeSource);
+    if(!Number.isSafeInteger(finance.dueCents)||!Number.isSafeInteger(finance.employerCostCents))throw new Error('Complétez le tarif et confirmez les retenues et charges avant de valider cette fiche.');
     record={...record,status:'APPROVED',validatedAt:pNow_(),validatedBy:actor.id,financeSnapshot:financeSource,validationSummary:summary};
   }else{
     if(!comment)throw new Error('Un commentaire est requis pour demander une correction.');
