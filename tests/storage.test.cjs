@@ -31,6 +31,11 @@ function harness(options={}) {
     if(parsed.pathname==='/v4/spreadsheets/portal-only'){
      assert.equal(parsed.searchParams.get('fields'),'sheets(properties(sheetId,title,gridProperties(rowCount)))');
      result={sheets:Object.entries(tables).map(([title,t])=>({properties:{sheetId:t.id,title,gridProperties:{rowCount:t.maxRows}}}))};
+    }else if(parsed.pathname.endsWith('/values:batchGet')){
+     result={valueRanges:parsed.searchParams.getAll('ranges').map(range=>{
+      const name=/^'([A-Z]+)'!A:B$/.exec(range)?.[1];assert.ok(tables[name]);
+      return {range,values:clone(tables[name].rows)};
+     })};
     }else{
      assert.equal(parsed.searchParams.get('valueRenderOption'),'UNFORMATTED_VALUE');
      assert.equal(parsed.searchParams.get('majorDimension'),'ROWS');
@@ -61,6 +66,31 @@ function harness(options={}) {
  return {ctx,tables,requests,reads,get locks(){return locks;},get releases(){return releases;}};
 }
 const row=o=>[o.id,JSON.stringify(o)];
+
+test('précharger trois tables réduit quatre lectures distantes à deux, sans changer les résultats',()=>{
+ const seed={rows:{USERS:[row({id:'u',role:'MONITOR'})],TIMESHEETS:[row({id:'s',revision:2})],RECOVERIES:[row({id:'r',minutes:60})]}};
+ const direct=harness(seed),batch=harness(seed),names=['USERS','TIMESHEETS','RECOVERIES'];
+ const expected=names.map(n=>direct.ctx.pRows_(n));
+ batch.ctx.pPrimeTables_(names);
+ const actual=names.map(n=>batch.ctx.pRows_(n));
+ assert.deepEqual(clone(actual),clone(expected));
+ assert.equal(direct.reads.length,4);assert.equal(batch.reads.length,2);
+ batch.ctx.pPrimeTables_(names);assert.equal(batch.reads.length,2);
+ actual[0][0].role='DIRECTOR';assert.equal(batch.ctx.pGet_('USERS','u').role,'MONITOR');
+});
+
+test('la relecture forcée retrouve une écriture dont la réponse a été perdue',()=>{
+ const h=harness();assert.equal(h.ctx.pGet_('DOCUMENTS','doc'),null);
+ h.tables.DOCUMENTS.rows.push(row({id:'doc',fileId:'drive-1'}));
+ assert.equal(h.ctx.pGet_('DOCUMENTS','doc'),null,'le cache simule la réponse perdue');
+ assert.equal(h.ctx.pGetFresh_('DOCUMENTS','doc').fileId,'drive-1');
+});
+
+test('le préchargement garde les contrôles des identifiants dupliqués et refuse une table inconnue',()=>{
+ const h=harness({rows:{TIMESHEETS:[row({id:'dup'}),row({id:'dup'})]}});
+ assert.throws(()=>h.ctx.pPrimeTables_(['TIMESHEETS']),/dupliqué/);
+ assert.throws(()=>h.ctx.pPrimeTables_(['SECRET']),/Table inconnue/);
+});
 
 test('une transaction enregistre la fiche, la notification et l’audit dans un seul batch',()=>{
  const {ctx,requests,tables}=harness();
