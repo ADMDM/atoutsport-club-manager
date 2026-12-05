@@ -25,7 +25,13 @@ function harness(options={}) {
     UrlFetchApp:{fetch:(url,request)=>{
       if(request.method==='get'){
         let result;
-        if(url.includes('/values/')){
+        if(url.includes('/values:batchGet?')){
+          const parsed=new URL(url);
+          result={valueRanges:parsed.searchParams.getAll('ranges').map(range=>{
+            const name=/^'([A-Z]+)'!A:B$/.exec(range)[1];
+            return {range,values:clone(tables[name].rows)};
+          })};
+        }else if(url.includes('/values/')){
           const name=/^'([A-Z]+)'!A:B$/.exec(decodeURIComponent(url.split('/values/')[1].split('?')[0]))[1];
           result={values:clone(tables[name].rows)};
         }else result={sheets:Object.entries(tables).map(([title,t])=>({properties:{sheetId:t.id,title,gridProperties:{rowCount:t.maxRows}}}))};

@@ -221,3 +221,10 @@ test('accusé manuel ne présente jamais zéro heure prévue comme un planning',
  const mail=h.c.pReceipt_(u,sheet,{hasPlanningBaseline:false,workedMinutes:0,absenceMinutes:0}).record;
  assert.match(mail.text,/aucun — saisie manuelle/);assert.doesNotMatch(mail.text,/Heures attendues/);assert.doesNotMatch(mail.text,/prestation piscine/);
 });
+
+test('la file de courriels libère le verrou entre chaque message et relit son activation',()=>{
+ const h=harness();h.queue('first');h.queue('second');let locks=0;
+ h.c.pWithLock_=fn=>{locks++;return fn()};h.c.pDeliverMail_();assert.equal(h.sent.length,2);assert.equal(locks,3);
+ const other=harness();other.queue('first');other.queue('second');let entered=0;
+ other.c.pWithLock_=fn=>{if(++entered===3)other.props.APP_EMAIL_ENABLED='false';return fn()};other.c.pDeliverMail_();assert.equal(other.sent.length,1);assert.equal(other.data[1].status,'PENDING');
+});

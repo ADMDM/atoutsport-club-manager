@@ -64,3 +64,9 @@ Les rubriques d’affichage préparent des slides, des urgences ou des horaires.
 ## Terminer un mois
 
 Vérifier les fiches manquantes, résoudre les corrections, contrôler les récupérations, valider les fiches après la fin du mois, comparer le suivi mensuel au décompte administratif, puis enregistrer les paiements réellement effectués. Garder les documents et les éventuelles justifications de réouverture.
+
+## Nouveau parcours : Heures et paiements
+
+Quand il est activé pour le mois sélectionné, Jean-Louis vérifie les plages et le montant sur une seule page. Il peut corriger lui-même ou demander une correction au moniteur. Après avoir effectué le paiement, il confirme les heures et le règlement avec le bouton unique. Le montant est reporté dans le dossier, puis le relevé privé est préparé et envoyé aux deux destinataires. Un échec documentaire se relance sans refaire le paiement. Le bouton Aide explique chaque étape.
+
+Voir le [parcours et ses exemples](EVOLUTION_VALIDATION_PAIEMENT.md#parcours-utilisateur). Les anciens mois conservent leur consultation historique.

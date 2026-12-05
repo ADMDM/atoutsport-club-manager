@@ -1,0 +1,99 @@
+<style>
+.settlement-layout{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,2fr);gap:20px;align-items:start}
+.settlement-list{display:grid;gap:8px}.settlement-person{text-align:left;padding:16px;display:grid;gap:8px;width:100%;border:1px solid var(--line);border-radius:10px;background:white}
+.settlement-person[aria-current="true"]{border:2px solid #087b86;background:#f0f9f8}.settlement-person small{color:#51676c}
+.settlement-detail{min-width:0}.settlement-detail .buttons{flex-wrap:wrap}.settlement-form{display:grid;gap:14px}.settlement-form label{display:grid;gap:6px}.settlement-form .payment-check{display:flex;align-items:start;gap:10px}.payment-check input{width:auto;margin-top:4px}
+.settlement-help{line-height:1.6}.settlement-help summary{cursor:pointer;font-weight:700}.settlement-step{border-left:3px solid #087b86;padding:8px 14px;margin:12px 0}.settlement-error{color:#a12922;white-space:pre-wrap}
+@media(max-width:850px){.settlement-layout{grid-template-columns:1fr}.settlement-list{max-height:300px;overflow:auto}}
+</style>
+<script>
+(() => {
+ 'use strict';
+ const originalDashboard=showDashboard;
+ let selected='',dashboardRows=[],preview=null,viewGeneration=0;
+ const pendingMemory=new Map();
+ const pendingKey=id=>'atout-settlement:'+actor.id+':'+id;
+ const readPending=id=>{try{return pendingMemory.get(id)||JSON.parse(sessionStorage.getItem(pendingKey(id))||'null')}catch(_){return pendingMemory.get(id)||null}};
+ const savePending=(id,p)=>{pendingMemory.set(id,p);try{sessionStorage.setItem(pendingKey(id),JSON.stringify(p))}catch(_){}};
+ const clearPending=id=>{pendingMemory.delete(id);try{sessionStorage.removeItem(pendingKey(id))}catch(_){}};
+ const managed=()=>bootData?.settlements?.covered&&currentMonth>=bootData.settlements.from;
+ const stage=s=>({PENDING:'En attente',PROCESSING:'En préparation',DONE:'Disponible',FAILED:'À vérifier',SENT:'Envoi confirmé par Google',SENDING:'En cours d’envoi',UNKNOWN:'Envoi à vérifier',CANCELLED:'Annulé : destinataire à vérifier',MISSING:'Absent'})[s]||s;
+ async function task(fn){if(busy)return;setBusyState(true);try{await fn()}catch(e){const target=$('#settlementError');if(target)target.textContent=e.message;else failure(e)}finally{setBusyState(false)}}
+ showDashboard=async function(target){
+  if(typeof target==='string')selected=target;
+  if(!managed())return originalDashboard();
+  const generation=++viewGeneration,d=await api('dashboard',{month:currentMonth});
+  if(generation!==viewGeneration||page!=='dashboard')return;
+  dashboardRows=d.rows||[];
+  $('#main').innerHTML=header('Heures et paiements','Vérifiez les heures, puis confirmez le paiement déjà effectué.')+`
+   <div class="toolbar">${monthPicker()}<button id="refreshSettlements">Actualiser</button><button id="settlementHelpButton" aria-controls="settlementHelp" aria-expanded="false">Aide</button></div>
+   <details class="panel settlement-help" id="settlementHelp"><summary>Comment utiliser cette page ?</summary>
+    <div class="settlement-step"><strong>1. Choisir le mois et le moniteur</strong><p>La liste contient les personnes avec des heures prévues ou déclarées, ainsi que les remplaçants. Elle n’indique pas qui est connecté en ce moment.</p></div>
+    <div class="settlement-step"><strong>2. Vérifier les heures</strong><p>« Corriger moi-même » ouvre les plages à modifier, avec un motif obligatoire. « Demander une correction » renvoie la fiche au moniteur. Une fiche déjà validée doit d’abord être rouverte ; les anciens paiements restent conservés.</p></div>
+    <div class="settlement-step"><strong>3. Confirmer le paiement effectué</strong><p>Le montant est calculé automatiquement. Vérifiez la date, le mode de paiement et cochez la confirmation uniquement après avoir payé. Le bouton valide les heures et enregistre ce paiement en une fois. Il ne fait aucun virement.</p></div>
+    <div class="settlement-step"><strong>4. Retrouver les documents</strong><p>Le relevé PDF est préparé automatiquement, conservé dans les documents du moniteur et envoyé à la direction et au moniteur. « Actualiser » affiche son avancement. « Relancer le PDF » ne recrée aucun paiement. Avant de relancer un courriel incertain, vérifiez s’il est déjà arrivé.</p></div>
+   </details>
+   ${!bootData.settlements.enabled?'<div class="notice warning">Les nouvelles confirmations sont suspendues. Les paiements et documents déjà enregistrés restent consultables.</div>':''}
+   ${!bootData.notificationsEnabled?'<div class="notice warning">Les envois de courriels sont suspendus. Les documents restent conservés dans le portail.</div>':''}
+   <div class="settlement-layout"><section class="panel"><h2>${esc(monthLabel(currentMonth))}</h2><p>${dashboardRows.length} personne(s) avec une activité ce mois-ci</p><label for="settlementFilter">Afficher</label><select id="settlementFilter"><option value="">Toutes</option><option value="SUBMITTED">À vérifier</option><option value="OPEN">À recevoir ou corriger</option><option value="APPROVED">Validées</option></select><div class="settlement-list" id="settlementList"></div></section><section class="panel settlement-detail" id="settlementDetail" aria-live="polite"><p>Sélectionnez une personne pour vérifier sa fiche.</p></section></div>`;
+  $('#month').onchange=e=>task(async()=>{currentMonth=e.target.value;selected='';await showDashboard()});
+  $('#refreshSettlements').onclick=()=>task(showDashboard);
+  $('#settlementHelpButton').onclick=()=>{const h=$('#settlementHelp');h.open=!h.open;$('#settlementHelpButton').setAttribute('aria-expanded',String(h.open));if(h.open)h.scrollIntoView({block:'nearest',behavior:'smooth'})};
+  $('#settlementFilter').onchange=renderPeople;renderPeople();
+  if(dashboardRows.some(r=>r.monitorId===selected))await openPerson(selected);else selected='';
+ };
+ function renderPeople(){
+  const filter=$('#settlementFilter').value;
+  const rows=dashboardRows.filter(r=>!filter||(filter==='OPEN'?!['SUBMITTED','APPROVED'].includes(r.status):r.status===filter));
+  $('#settlementList').innerHTML=rows.map(r=>`<button class="settlement-person" data-person="${esc(r.monitorId)}" aria-current="${selected===r.monitorId}"><strong>${esc(r.name)}</strong><span>${badge(r.status)} · ${duration(r.workedMinutes)}</span><small>${r.status==='APPROVED'?'Net '+money(r.dueCents)+' · Déjà payé '+money(r.paidCents)+' · Solde '+money(r.balanceCents):'Montant à vérifier dans la fiche'}</small></button>`).join('')||'<p>Aucune personne pour ce filtre.</p>';
+  $$('[data-person]').forEach(b=>b.onclick=()=>task(()=>openPerson(b.dataset.person)));
+ }
+ async function openPerson(id){
+  selected=id;renderPeople();const row=dashboardRows.find(r=>r.monitorId===id);if(!row)return;
+  $('#settlementDetail').innerHTML='<p>Chargement de la fiche…</p>';
+  if(row.status==='MISSING'){$('#settlementDetail').innerHTML=`<h2>${esc(row.name)}</h2><div class="notice">Cette fiche n’a pas encore été enregistrée par le moniteur. Aucun paiement ne peut être confirmé ici.</div>`;return}
+  const requestGeneration=viewGeneration,p=await api('settlementPreview',{sheetId:row.sheetId});
+  if(page!=='dashboard'||requestGeneration!==viewGeneration||selected!==id)return;
+  preview=p;renderDetail(row,p);
+ }
+ function renderDetail(row,p){
+  const s=p.view.sheet,f=p.finance,pending=readPending(s.id),director=isDirector();
+  $('#settlementDetail').innerHTML=`<h2>${esc(row.name)}</h2><p>${badge(s.status)} · ${esc(s.month)} · Version ${s.revision}</p>
+   ${s.directorCorrection?`<div class="notice">Corrigée par ${esc(s.directorCorrection.name||'la direction')} : ${esc(s.directorCorrection.reason)}</div>`:''}
+   <div class="metrics"><div class="metric"><span>Heures rémunérables</span><strong>${duration(p.view.summary.payableMinutes)}</strong></div><div class="metric"><span>Net ${s.status==='APPROVED'?'validé':'à vérifier'}</span><strong>${money(f.dueCents)}</strong></div><div class="metric"><span>Déjà payé</span><strong>${money(f.paidCents)}</strong></div><div class="metric"><span>Solde</span><strong>${money(f.balanceCents)}</strong></div></div>
+   <details open><summary>Détail des heures (${s.lines.length} plages)</summary><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plage</th><th>Type / activité</th><th>Commentaire</th></tr></thead><tbody>${s.lines.map(l=>`<tr><td>${esc(dateLabel(l.date))}</td><td>${esc(l.start)}–${esc(l.end)}${l.breakMinutes?'<br>Pause '+esc(l.breakMinutes)+' min':''}</td><td>${esc(types[l.type]||l.type)}<br>${esc(l.activity)}${l.replacedMonitorId?'<br>Remplace '+esc(monitorName(l.replacedMonitorId)):''}</td><td>${esc(l.note||'—')}</td></tr>`).join('')||'<tr><td colspan="4">Aucune plage déclarée.</td></tr>'}</tbody></table></div></details>
+   ${s.declarationNote?'<p><strong>Justification du moniteur :</strong> '+esc(s.declarationNote)+'</p>':''}
+   ${warningList([...p.view.summary.warnings,...f.warnings])}
+   <div class="buttons">${!pending&&director&&['DRAFT','RETURNED','SUBMITTED'].includes(s.status)?'<button id="settlementCorrect">Corriger moi-même</button>':''}${!pending&&p.view.canReturn?'<button id="settlementReturn">Demander une correction</button>':''}${!pending&&director&&s.status==='APPROVED'?'<button id="settlementReopen">Rouvrir pour corriger</button>':''}</div>
+   <div id="settlementError" class="settlement-error" role="alert"></div>
+   ${pending?'<div class="notice warning">Une confirmation attend encore son résultat. Vérifiez-la avant toute nouvelle saisie.</div><button id="settlementCheckPending">Vérifier la confirmation précédente</button>':`
+   ${warningList(p.blocking)}
+   ${p.canConfirm?`<form id="settlementForm" class="settlement-form"><h3>Confirmer les heures et le paiement effectué</h3>
+    <label>Montant payé (€)<input name="amount" type="number" min="0" max="${Math.max(0,f.balanceCents)/100}" step="0.01" value="${(Math.max(0,f.balanceCents)/100).toFixed(2)}" readonly required></label>
+    ${f.balanceCents>0?'<label class="payment-check"><input type="checkbox" name="partial">Le paiement effectué est partiel</label>':'<p>Le solde est déjà nul : cette confirmation n’ajoute aucun paiement.</p>'}
+    <div class="grid"><label>Date du paiement effectué<input name="date" type="date" value="${esc(p.view.today)}" max="${esc(p.view.today)}" required></label><label>Mode de paiement<select name="mode"><option value="VIREMENT">Virement</option><option value="ESPECES">Espèces</option><option value="AUTRE">Autre</option></select></label></div>
+    <label>Référence du paiement (facultative)<input name="reference" maxlength="180" autocomplete="off"></label>
+    <label>Motif des écarts ou du rapprochement<textarea name="comment" ${p.requiresReason?'required':''} maxlength="2000" placeholder="À compléter si les heures diffèrent du planning ou si un ancien ajustement existe."></textarea></label>
+    <label class="payment-check"><input type="checkbox" name="confirmed" required>Je confirme les heures et que ce paiement a déjà été effectué${f.balanceCents===0?' et enregistré':''}.</label>
+    <button class="primary" type="submit">Confirmer les heures et le paiement effectué</button><p class="muted">Le dossier sera mis à jour automatiquement. Le relevé PDF et les deux courriels seront préparés ensuite.</p></form>`:!director?'<p>La confirmation du paiement est réservée à la direction.</p>':''}`}
+   <h3>Confirmations et documents</h3>${p.history.map(h=>`<article class="notice"><strong>Version ${h.sheetRevision} · ${esc(new Date(h.confirmedAt).toLocaleString('fr-BE'))}</strong><p>Paiement enregistré : ${money(h.amountCents)} · Solde à cette date : ${money(h.finance.balanceCents)}</p><p>PDF : ${esc(stage(h.pdfStatus))}</p>${h.mailStatus.map(m=>`<p>${m.audience==='DIRECTOR'?'Direction':'Moniteur'} : ${esc(stage(m.status))}${director&&['FAILED','UNKNOWN'].includes(m.status)?` <button data-mail-retry="${esc(m.id)}">Vérifier et relancer ce courriel</button>`:''}</p>`).join('')}${!h.mailStatus.length?'<p>Les courriels seront préparés après le PDF.</p>':''}<div class="buttons">${h.documentId&&(director||s.monitorId===actor.monitorId)?`<button data-document="${esc(h.documentId)}">Télécharger le PDF</button>`:''}${director&&h.pdfStatus==='FAILED'?`<button data-pdf-retry="${esc(h.id)}">Relancer le PDF</button>`:''}</div></article>`).join('')||'<p>Aucune confirmation pour cette fiche.</p>'}`;
+  $('#settlementCorrect')?.addEventListener('click',()=>{if(!busy)window.openDirectorCorrection(p.view,async()=>{await showDashboard()})});
+  for(const [id,decision,prompt] of [['settlementReturn','RETURN','Expliquez au moniteur ce qu’il doit corriger :'],['settlementReopen','REOPEN','Motif de réouverture (les paiements et PDF existants restent conservés) :']])$('#'+id)?.addEventListener('click',()=>task(async()=>{const comment=window.prompt(prompt);if(!comment?.trim())return;await api('review',{sheetId:s.id,revision:s.revision,decision,comment});await showDashboard()}));
+  $('#settlementCheckPending')?.addEventListener('click',()=>task(async()=>{const result=await api('settlementRequestStatus',{requestId:pending.requestId});clearPending(s.id);notify(result.confirmed?'Confirmation retrouvée : aucun paiement supplémentaire.':'Cette demande n’a pas été enregistrée. Vérifiez les données actualisées.');await showDashboard()}));
+  const form=$('#settlementForm');
+  if(form){
+   form.elements.partial?.addEventListener('change',()=>{form.elements.amount.readOnly=!form.elements.partial.checked;if(!form.elements.partial.checked)form.elements.amount.value=(f.balanceCents/100).toFixed(2)});
+   form.onsubmit=e=>{e.preventDefault();return task(async()=>{
+    const raw=form.elements.amount.value;if(!/^\d+(?:\.\d{1,2})?$/.test(raw))throw Error('Indiquez un montant avec deux décimales au maximum.');
+    const payload={sheetId:s.id,revision:s.revision,quote:p.quote,amountCents:Math.round(Number(raw)*100),date:form.elements.date.value,mode:form.elements.mode.value,reference:form.elements.reference.value,comment:form.elements.comment.value,paidConfirmed:form.elements.confirmed.checked,requestId:crypto.randomUUID()};
+    savePending(s.id,payload);
+    try{await api('confirmSettlement',payload);clearPending(s.id);notify('Heures et paiement enregistrés. Le relevé est en préparation.');await showDashboard()}
+    catch(e){renderDetail(row,p);throw e}
+   })};
+  }
+  $$('[data-document]',$('#settlementDetail')).forEach(b=>b.onclick=()=>downloadDocument(b.dataset.document,b));
+  $$('[data-pdf-retry]',$('#settlementDetail')).forEach(b=>b.onclick=()=>task(async()=>{const h=p.history.find(x=>x.id===b.dataset.pdfRetry);await api('retrySettlementPdf',{id:h.id,revision:h.jobRevision});await openPerson(selected)}));
+  $$('[data-mail-retry]',$('#settlementDetail')).forEach(b=>b.onclick=()=>task(async()=>{const m=p.history.flatMap(h=>h.mailStatus).find(x=>x.id===b.dataset.mailRetry),reason=window.prompt('Vérifiez d’abord si le courriel a été reçu. Une relance peut le renvoyer. Indiquez votre vérification :');if(!reason?.trim())return;await api('retryMail',{id:m.id,revision:m.revision,reason});await openPerson(selected)}));
+ }
+})();
+</script>

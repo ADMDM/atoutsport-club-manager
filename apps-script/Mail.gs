@@ -108,6 +108,7 @@ function pPrepareReminders_(){
 function pMailRecipient_(message,today){
  const reminder=pIsReminder_(message);
  if(reminder){const reason=pReminderCancellation_(message,today);if(reason)return {cancel:reason};if(!message.userId)return {cancel:'Compte personnel du rappel introuvable.'};}
+ if(message.kind==='SETTLEMENT'){try{pSettlementMailAllowed_(message);}catch(e){return {cancel:e.message};}}
  if(!message.userId)return {to:message.to};
  const user=pGet_('USERS',message.userId);
  if(!user||user.active!==true||user.deleted)return {cancel:'Accès du destinataire désactivé ou supprimé.'};
@@ -123,34 +124,39 @@ function pMailRecipient_(message,today){
 }
 function pDeliverMail_(){
  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {sent:0,disabled:true};
- return pWithLock_(()=>{
-  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {sent:0,disabled:true};
-  let sent=0;const actor={id:'MAIL_SERVICE'},now=Date.now(),today=pToday_();
-  let cancelled=pCancelPendingReminders_(today);
-  // Après interruption au milieu de sendEmail, ne pas renvoyer automatiquement un message potentiellement déjà délivré.
+ const batch=pWithLock_(()=>{
+  if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {disabled:true};
+  const actor={id:'MAIL_SERVICE'},now=Date.now(),cancelled=pCancelPendingReminders_(pToday_());
+  // Un envoi interrompu reste incertain : aucune relance automatique.
   for(const m of pRows_('OUTBOX').filter(m=>m.status==='SENDING'&&now-new Date(m.sendingAt).getTime()>15*60000))pCommit_([{table:'OUTBOX',record:{...m,status:'UNKNOWN',revision:m.revision+1,error:'Envoi interrompu : vérifier avant nouvelle tentative.'}}],actor,'MAIL_INDETERMINE');
-  const pending=pRows_('OUTBOX').filter(m=>m.status==='PENDING'&&(!m.nextAttemptAt||new Date(m.nextAttemptAt).getTime()<=now)).slice(0,10);
-  let cancelledInBatch=0;
-  for(const m of pending){
-   const recipient=pMailRecipient_(m,today);
-   if(recipient.cancel){pCommit_([{table:'OUTBOX',record:{...m,status:'CANCELLED',text:'',revision:m.revision+1,cancelReason:recipient.cancel}}],actor,'MAIL_ANNULE');cancelled++;cancelledInBatch++;continue;}
-   if(MailApp.getRemainingDailyQuota()<1)break;
-   const claimed={...m,to:recipient.to,status:'SENDING',sendingAt:pNow_(),attempts:m.attempts+1,revision:m.revision+1};
-   pCommit_([{table:'OUTBOX',record:claimed}],actor,'MAIL_DEBUT');
-   try{
-    const configuredUrl=pProperties_().getProperty('APP_URL')||'';
-    const appUrl=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(configuredUrl)?configuredUrl:'';
-    const body=m.text+(m.text.includes(appUrl)||!appUrl?'':'\n\nOuvrir votre espace : '+appUrl);
-    MailApp.sendEmail({to:recipient.to,subject:m.subject,body,name:'AtoutSport — Gestion administrative'});
-   }catch(error){
-    // Une exception réseau peut survenir après délivrance : signaler plutôt que risquer un doublon silencieux.
-    pCommit_([{table:'OUTBOX',record:{...claimed,status:'FAILED',revision:claimed.revision+1,error:'Envoi non confirmé. Vérification puis relance manuelle nécessaire.'}}],actor,'MAIL_ECHEC');continue;
-   }
-   // Ne pas placer ce commit dans le catch de l'envoi : si son résultat est incertain, conserver SENDING/UNKNOWN.
-   pCommit_([{table:'OUTBOX',record:{...claimed,status:'SENT',sentAt:pNow_(),text:'',revision:claimed.revision+1}}],actor,'MAIL_ENVOYE');sent++;
-  }
-  return {sent,cancelled,pending:pending.length-sent-cancelledInBatch};
+  return {cancelled,ids:pRows_('OUTBOX').filter(m=>m.status==='PENDING'&&(!m.nextAttemptAt||new Date(m.nextAttemptAt).getTime()<=now)).slice(0,10).map(m=>m.id)};
  });
+ if(batch.disabled)return {sent:0,disabled:true};
+ let sent=0,cancelled=batch.cancelled,completed=0;
+ // Libérer le verrou entre les courriels : les autres écritures peuvent avancer.
+ for(const id of batch.ids){const result=pWithLock_(()=>pDeliverMailMessage_(id));if(result.stop)break;sent+=result.sent||0;cancelled+=result.cancelled||0;completed+=result.completed||0;}
+ return {sent,cancelled,pending:batch.ids.length-completed};
+}
+function pDeliverMailMessage_(id){
+ if(pProperties_().getProperty('APP_EMAIL_ENABLED')!=='true')return {stop:true};
+ const m=pGet_('OUTBOX',id),actor={id:'MAIL_SERVICE'};
+ if(!m||m.status!=='PENDING')return {completed:1};
+ const recipient=pMailRecipient_(m,pToday_());
+ if(recipient.cancel){pCommit_([{table:'OUTBOX',record:{...m,status:'CANCELLED',text:'',revision:m.revision+1,cancelReason:recipient.cancel}}],actor,'MAIL_ANNULE');return {cancelled:1,completed:1};}
+ if(MailApp.getRemainingDailyQuota()<1)return {stop:true};
+ const claimed={...m,to:recipient.to,status:'SENDING',sendingAt:pNow_(),attempts:m.attempts+1,revision:m.revision+1};
+ pCommit_([{table:'OUTBOX',record:claimed}],actor,'MAIL_DEBUT');
+ try{
+  const configuredUrl=pProperties_().getProperty('APP_URL')||'';
+  const appUrl=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(configuredUrl)?configuredUrl:'';
+  const body=m.text+(m.text.includes(appUrl)||!appUrl?'':'\n\nOuvrir votre espace : '+appUrl);
+  const attachments=m.kind==='SETTLEMENT'?pSettlementAttachments_(m):[];
+  MailApp.sendEmail({to:recipient.to,subject:m.subject,body,...(attachments.length?{attachments}:{}),name:'AtoutSport — Gestion administrative'});
+ }catch(error){
+  pCommit_([{table:'OUTBOX',record:{...claimed,status:'FAILED',revision:claimed.revision+1,error:'Envoi non confirmé. Vérification puis relance manuelle nécessaire.'}}],actor,'MAIL_ECHEC');return {};
+ }
+ // Si l'accusé d'écriture est perdu, ne pas refaire sendEmail.
+ pCommit_([{table:'OUTBOX',record:{...claimed,status:'SENT',sentAt:pNow_(),text:'',revision:claimed.revision+1}}],actor,'MAIL_ENVOYE');return {sent:1,completed:1};
 }
 function pMailLog_(actor){pDirector_(actor);return {rows:pRows_('OUTBOX').slice(-100).map(({text,...safe})=>safe)};}
 function pRetryMail_(actor,p){

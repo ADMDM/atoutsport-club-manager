@@ -37,6 +37,7 @@ Créer un projet autonome dans [Apps Script](https://script.google.com/).
 | `deploy/Index.html` | HTML `Index` |
 | `deploy/Legacy.html` | HTML `Legacy` |
 | `deploy/DirectorCorrectionUi.html` | HTML `DirectorCorrectionUi` |
+| `deploy/SettlementUi.html` | HTML `SettlementUi` |
 | `deploy/appsscript.json` | Manifeste `appsscript.json` |
 
 Afficher le manifeste via **Paramètres du projet**. Ne pas ajouter en plus les modules de `apps-script/` : ils sont déjà assemblés dans `Code.gs`.
@@ -119,3 +120,7 @@ Utiliser les scénarios de [VALIDATION.md](VALIDATION.md). Vérifier les accès 
 Le fuseau métier est **Europe/Brussels** dans plusieurs modules. Le changer demande d’adapter ensemble le manifeste, les calculs de dates et les déclencheurs, puis de refaire les tests de calendrier.
 
 Pour mettre à jour une instance déjà installée, sauvegarder ses sources et ses données, remplacer les fichiers du code, puis mettre à jour le **déploiement existant** avec une nouvelle version. Conserver les propriétés, les comptes et l’URL. Ne pas relancer une installation neuve sur les données de production.
+
+## Activer le parcours heures et paiement effectué
+
+Suivre la [procédure dédiée](EVOLUTION_VALIDATION_PAIEMENT.md#installation-et-bascule). La présence du code ne suffit pas : les tables, les traitements documentaires, les destinataires et le mois de bascule doivent être configurés. Ne pas activer automatiquement sur un ancien mois non rapproché.

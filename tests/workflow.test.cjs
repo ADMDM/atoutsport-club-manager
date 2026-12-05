@@ -14,6 +14,7 @@ const line=(extra={})=>({id:'line1',date:'2026-10-06',start:'09:00',end:'11:00',
 function harness(){
   const data={TIMESHEETS:[],RECOVERIES:[],OUTBOX:[]},audit=[];let count=0;
   const c={expected:[line()],today:'2026-11-11',finance:{rate:20,contributionsConfirmed:true,deductionPct:0,chargePct:0,paidCents:0,adjustmentsMinutes:0},pNow_:()=> '2026-11-11T13:00:00Z',pId_:()=> 'id-'+ ++count,pHash_:v=>JSON.stringify(v),pDirectorEmail_:()=> 'jl@example.test',pRows_:name=>clone(data[name]||[]),pGet_:(name,id)=>clone((data[name]||[]).find(r=>r.id===id)||null),pTeam_:()=> [{id:'M1',name:'Adam',active:true},{id:'M2',name:'Robin',active:true}],pQueueMail_:(id,to,subject,text)=>({table:'OUTBOX',record:{id,to,subject,text,revision:1}})};
+  c.pPrimeTables_=()=>{};
   c.people=[{id:'M1',name:'Adam',active:true,sourceMode:'POOL'},{id:'M2',name:'Robin',active:true,sourceMode:'POOL'}];c.pPeople_=()=>clone(c.people);c.pSourceMode_=id=>{const p=c.people.find(p=>p.id===id);if(!p)throw Error('Personne introuvable');return p.sourceMode;};
   c.pToday_=()=>c.today;c.pExpected_=()=>clone(c.expected);c.pFinanceSource_=()=>clone(c.finance);
   c.pReceipt_=(actor,sheet,summary)=>({table:'OUTBOX',record:{id:'receipt:'+sheet.id+':'+sheet.revision,to:actor.email,userId:actor.id,subject:'Accusé de réception',text:'Reçu, pas encore validé. '+summary.workedMinutes+' minutes',revision:1}});
@@ -26,6 +27,14 @@ function submit(h,lines=[line()],actor=monitor,declarationNote='Prestations vér
   const view=h.c.pSaveDraft_(actor,{month:'2026-10',revision:0,lines,declarationNote});
   return h.c.pSubmit_(actor,{sheetId:view.sheet.id,revision:view.sheet.revision});
 }
+test('validation finale refusée si le tarif ou les cotisations manquent, y compris sans commentaire',()=>{
+ for(const finance of [{rate:null},{contributionsConfirmed:false}]){
+  const h=harness(),v=submit(h);Object.assign(h.c.finance,finance);
+  assert.throws(()=>h.c.pReview_(director,{sheetId:v.sheet.id,revision:v.sheet.revision,decision:'APPROVE'}),/tarif.*retenues/);
+  assert.equal(h.data.TIMESHEETS[0].status,'SUBMITTED');
+  assert.equal(h.audit.some(a=>a.action==='FICHE_APPROVE'),false);
+ }
+});
 test('une personne ne peut lire ou modifier les heures d’un autre moniteur',()=>{
   const h=harness();submit(h);
   assert.throws(()=>h.c.pMonth_(other,{month:'2026-10',monitorId:'M1'}),/non autorisé/);

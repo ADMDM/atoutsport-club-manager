@@ -28,6 +28,7 @@ function pDocText_(value, maximum, required) {
 
 function pDocCanRead_(actor, document) {
   if (!document) return false;
+  if (document.generated && document.settlementId) return actor.active===true && (actor.role==='DIRECTOR' || !!actor.monitorId && actor.monitorId===document.monitorId);
   if (pDocStaff_(actor)) return true;
   if (document.visibility === 'PRIVATE') return !!actor.monitorId && document.monitorId === actor.monitorId;
   return document.visibility === 'POOL' && !!actor.monitorId && document.status !== 'ARCHIVED' &&
@@ -253,11 +254,12 @@ function pUploadDocument_(actor, payload) {
     pCommit_(changes, actor, 'DOCUMENT_UPLOADED');
   } catch (error) {
     // Une réponse réseau perdue peut suivre une transaction réussie : préserver le fichier si la ligne existe.
-    let committed = null, checked = false;
-    try { committed = pGet_('DOCUMENTS', id); checked = true; } catch (ignored) {}
+    let committed = null;
+    try { committed = pGetFresh_('DOCUMENTS', id); } catch (ignored) {}
     if (committed && committed.fileId === document.fileId) return pDocPublic_(committed);
-    if (checked) { try { file.setTrashed(true); } catch (ignored) {} }
-    throw new Error('Le dépôt n’a pas pu être confirmé. Réessayez avec le même fichier.');
+    // Une réponse perdue ne prouve pas l'absence d'écriture. Conserver le fichier
+    // privé, même si une relecture immédiate ne voit pas encore la transaction.
+    throw new Error('Le dépôt n’a pas pu être confirmé. Le fichier est conservé. Réessayez avec le même fichier.');
   }
   return pDocPublic_(document);
 }

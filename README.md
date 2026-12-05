@@ -10,6 +10,8 @@ Ce projet est né d’un besoin concret de gestion de moniteurs de natation. Cet
 
 [Installation](docs/INSTALLATION.md) · [Guide utilisateur](docs/GUIDE_UTILISATEUR.md) · [Architecture](docs/ARCHITECTURE.md) · [Démarche et compétences](docs/DEMARCHE.md) · [Limites et validation](docs/VALIDATION.md)
 
+**Candidate 3.6, non publiée sur le portail du club :** parcours unifié heures/paiement effectué, relevé PDF privé et deux notifications, cohérence des dossiers et optimisations. Voir [les corrections et limites](docs/AUDIT_CORRECTIONS_2026-12-05.md) et [la bascule](docs/EVOLUTION_VALIDATION_PAIEMENT.md).
+
 ## Ce que l’application permet
 
 | Besoin | Fonctionnement fourni |
@@ -18,13 +20,13 @@ Ce projet est né d’un besoin concret de gestion de moniteurs de natation. Cet
 | Préparer les prestations | Planning piscine comme point de départ, saisie manuelle pour les autres activités, absences et remplacements |
 | Transmettre une fiche | Brouillon, envoi mensuel, écarts à expliquer, heures prévisionnelles identifiées |
 | Corriger une fiche | La direction demande une correction au moniteur **ou corrige elle-même**, avec motif et historique |
-| Valider | Approbation distincte de la correction, réouverture motivée, contrôle des récupérations |
+| Valider et enregistrer le paiement | Une confirmation des heures et d’un paiement déjà effectué, montant calculé et contrôle des récupérations ; activation progressive |
 | Gérer un dossier | Coordonnées, identité administrative, horaires, tarifs, brouillons de contrat et documents privés |
 | Suivre les paiements | Décomptes administratifs, clôtures et paiements déjà effectués ; aucun virement bancaire lancé |
 | Accompagner les utilisateurs | Aide contextuelle et tour guidé dans les pages de gestion |
 | Préparer l’affichage | Gestion des slides, messages et horaires destinés à un lecteur externe |
 
-Le lecteur Raspberry Pi / TV est un composant séparé **non fourni dans ce dépôt**. Les fonctions de préparation de contenu sont incluses. La génération automatique de relevés PDF mensuels de la candidate 3.5 n’est pas incluse ; les contrats PDF et les documents personnels le sont.
+Le lecteur Raspberry Pi / TV est un composant séparé **non fourni dans ce dépôt**. Les fonctions de préparation de contenu sont incluses. La candidate 3.6 ajoute ses propres relevés PDF après confirmation du paiement ; elle ne réimporte pas toutes les fonctions de la candidate 3.5.
 
 ## Essayer sans compte Google
 
@@ -36,7 +38,8 @@ python3 -m http.server 8000
 
 Ouvrir **http://localhost:8000/demo/**. La démonstration utilise l’interface du portail avec des personnes fictives et un serveur simulé dans le navigateur. Les modifications disparaissent au rechargement, aucun email n’est envoyé. L’administration intégrée complète et la connexion réelle nécessitent l’installation Google.
 
-- Vue direction : `/demo/?role=DIRECTOR`
+- Nouveau parcours, données fictives : `/demo/?role=DIRECTOR&payments=1` (PDF et courriels non exécutés)
+- Vue direction historique : `/demo/?role=DIRECTOR`
 - Vue moniteur : `/demo/?role=MONITOR`
 - Vue activité hors piscine : `/demo/?role=MONITOR&person=manual`
 
@@ -88,7 +91,7 @@ Aucun `npm install` n’est nécessaire. Le workflow GitHub Actions exécute ces
 | Dossier | Rôle |
 | --- | --- |
 | `apps-script/` | Sources du serveur et des interfaces |
-| `deploy/` | Cinq fichiers prêts à installer dans Apps Script |
+| `deploy/` | Six fichiers prêts à installer dans Apps Script |
 | `scripts/` | Construction, contrôle de publication et maintenance temporaire |
 | `tests/` | Scénarios métier, droits, stockage et interface avec données fictives |
 | `demo/` | Démonstration locale, sans connexion à Google |

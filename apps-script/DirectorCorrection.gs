@@ -18,7 +18,7 @@ function pCorrectSheetByDirector_(actor, payload) {
   const corrected = pNormalizeSheetLines_(payload.lines, before.month, before.monitorId, context);
   const declarationNote = pTextValue_(payload.declarationNote === undefined ? before.declarationNote : payload.declarationNote, 2000, 'Explication des changements');
   const previous = pNormalizeSheetLines_(before.lines, before.month, before.monitorId, context);
-  if (JSON.stringify(previous) === JSON.stringify(corrected) && declarationNote === (before.declarationNote || '')) {
+  if (JSON.stringify(previous) === JSON.stringify(corrected) && declarationNote === (before.declarationNote || '') && !(before.status === 'RETURNED' && before.settlementId)) {
     throw Error('Aucune modification de la fiche à enregistrer.');
   }
   // Le motif de la direction peut justifier les écarts sans modifier le texte initial du moniteur.
