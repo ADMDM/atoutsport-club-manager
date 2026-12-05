@@ -120,13 +120,36 @@ test('maximum permitted upload does not overflow the base64 validator stack',()=
   assert.equal(doc.size,6*1024*1024);
 });
 
-test('failed transaction trashes only the new orphan file; lost success response preserves it',()=>{
+test('uncertain transaction keeps the private file; lost success response is recovered',()=>{
   const h=harness();h.state.failCommit=true;
   assert.throws(()=>h.ctx.pUploadDocument_(actors.owner,upload()),/confirmé/);
-  assert.equal(h.files.get('drive-1').trashed,true);assert.equal(h.tables.DOCUMENTS.length,0);
+  assert.equal(h.files.get('drive-1').trashed,false);assert.equal(h.tables.DOCUMENTS.length,0);
   h.state.failCommit=false;h.state.loseCommitResponse=true;
   const result=h.ctx.pUploadDocument_(actors.owner,upload());
   assert.equal(result.status,'TO_REVIEW');assert.equal(h.files.get('drive-2').trashed,false);
+});
+
+test('lost commit response uses a fresh read even when the ordinary cache still says missing',()=>{
+  const h=harness();h.state.loseCommitResponse=true;
+  h.ctx.pGet_=()=>null;
+  let freshReads=0;
+  h.ctx.pGetFresh_=(table,id)=>{freshReads++;return h.tables[table].find(row=>row.id===id)||null;};
+  const result=h.ctx.pUploadDocument_(actors.owner,upload());
+  assert.equal(result.status,'TO_REVIEW');assert.equal(freshReads,1);
+  assert.equal(h.files.size,1);assert.equal(h.files.get('drive-1').trashed,false);
+  assert.equal(h.tables.DOCUMENTS.length,1);assert.equal(h.tables.OUTBOX.length,1);
+});
+
+test('a failed verification after a lost commit response never destroys the stored document',()=>{
+  const h=harness();h.state.loseCommitResponse=true;
+  h.ctx.pGetFresh_=()=>{throw Error('verification unavailable');};
+  assert.throws(()=>h.ctx.pUploadDocument_(actors.owner,upload()),/confirmé/);
+  assert.equal(h.files.get('drive-1').trashed,false);
+  assert.equal(h.tables.DOCUMENTS.length,1);
+  h.state.loseCommitResponse=false;
+  const retry=h.ctx.pUploadDocument_(actors.owner,upload());
+  assert.equal(retry.status,'TO_REVIEW');assert.equal(h.files.size,1);
+  assert.equal(h.tables.OUTBOX.length,1);
 });
 
 test('legacy contracts remain read-only and downloads check ownership before reading Drive',()=>{
