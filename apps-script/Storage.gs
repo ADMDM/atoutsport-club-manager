@@ -27,15 +27,30 @@ function pSheet_(name){
 function pRows_(name){
  if(!P_CACHE_[name]){
   const sheet=pSheet_(name),values=pReadApi_('/values/'+encodeURIComponent("'"+name+"'!A:B")+'?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE').values||[];
-  if(JSON.stringify(values[0])!==JSON.stringify(['ID','JSON']))throw Error('Colonnes du portail modifiées : '+name);
-  const physical=values.slice(1),seen=new Set();
-  const records=physical.filter(r=>r[0]).map(r=>{const o=JSON.parse(r[1]);if(o.id!==String(r[0])||seen.has(o.id))throw Error('Enregistrement incohérent ou identifiant dupliqué.');seen.add(o.id);return o;});
-  P_LAYOUT_[name]={sheetId:sheet.sheetId,maxRows:sheet.gridProperties.rowCount,ids:physical.map(r=>r[0]||''),next:values.length};
-  P_CACHE_[name]=records;
+  pAcceptRows_(name,sheet,values);
  }
  return JSON.parse(JSON.stringify(P_CACHE_[name]));
 }
+function pAcceptRows_(name,sheet,values){
+ if(JSON.stringify(values[0])!==JSON.stringify(['ID','JSON']))throw Error('Colonnes du portail modifiées : '+name);
+ const physical=values.slice(1),seen=new Set();
+ const records=physical.filter(r=>r[0]).map(r=>{const o=JSON.parse(r[1]);if(o.id!==String(r[0])||seen.has(o.id))throw Error('Enregistrement incohérent ou identifiant dupliqué.');seen.add(o.id);return o;});
+ P_LAYOUT_[name]={sheetId:sheet.sheetId,maxRows:sheet.gridProperties.rowCount,ids:physical.map(r=>r[0]||''),next:values.length};
+ P_CACHE_[name]=records;
+}
+// Préchargement limité à cette exécution : aucun cache partagé entre utilisateurs.
+function pPrimeTables_(names){
+ if(!Array.isArray(names)||names.some(name=>!P_TABLES_.includes(name)))throw Error('Table inconnue.');
+ const pending=[...new Set(names)].filter(name=>!P_CACHE_[name]);
+ if(!pending.length)return;
+ const sheets=pending.map(pSheet_);
+ const query=pending.map(name=>'ranges='+encodeURIComponent("'"+name+"'!A:B")).join('&');
+ const result=pReadApi_('/values:batchGet?'+query+'&majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE');
+ if(!Array.isArray(result.valueRanges)||result.valueRanges.length!==pending.length)throw Error('Lecture groupée incomplète. Réessayez.');
+ pending.forEach((name,index)=>pAcceptRows_(name,sheets[index],result.valueRanges[index].values||[]));
+}
 function pGet_(name,id){return pRows_(name).find(r=>r.id===id)||null;}
+function pGetFresh_(name,id){delete P_CACHE_[name];delete P_LAYOUT_[name];return pGet_(name,id);}
 function pWithLock_(fn){const lock=LockService.getScriptLock();if(!lock.tryLock(15000))throw Error('Une opération est en cours. Réessayez dans quelques secondes.');try{P_CACHE_={};P_LAYOUT_={};P_METADATA_=null;return fn();}finally{lock.releaseLock();}}
 function pCommit_(changes,actor,action){
  if(!Array.isArray(changes)||!changes.length)return;
